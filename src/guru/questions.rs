@@ -1,0 +1,380 @@
+use super::{auth::RequireGuru, exams::parse_id};
+use crate::{error::AppError, AppState};
+use axum::{
+    extract::{Multipart, Path, State},
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, put},
+    Json, Router,
+};
+use serde::Serialize;
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+const MAX_IMAGE: usize = 307_200;
+const PUBLISHED: &str = "Batalkan terbit dulu sebelum mengubah soal";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionDto {
+    id: Uuid,
+    text: String,
+    is_correct: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionDto {
+    id: Uuid,
+    no: i32,
+    text: String,
+    qtype: String,
+    points: f64,
+    options: Vec<OptionDto>,
+    has_image: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct QRow {
+    id: Uuid,
+    no: i32,
+    text: String,
+    qtype: String,
+    points: f64,
+    has_image: bool,
+}
+
+/// Returns the mime type when `b` starts with JPEG or PNG magic bytes.
+pub fn sniff_image(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if b.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else {
+        None
+    }
+}
+
+fn unprocessable<T>(m: &str) -> Result<T, AppError> {
+    Err(AppError::Unprocessable(m.into()))
+}
+
+fn q_not_found() -> AppError {
+    AppError::NotFound("Soal tidak ditemukan".into())
+}
+
+struct Form {
+    text: String,
+    qtype: String,
+    points: f64,
+    options: Vec<String>,
+    correct: Vec<bool>,
+    image: Option<(Vec<u8>, &'static str)>,
+    remove_image: bool,
+}
+
+fn parse_points(s: &str) -> Result<f64, AppError> {
+    let s = s.trim().replace(',', ".");
+    let ok = !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && s.matches('.').count() <= 1
+        && s.split('.').nth(1).map_or(0, str::len) <= 2;
+    match s.parse::<f64>() {
+        Ok(p) if ok && p > 0.0 && p <= 100.0 => Ok(p),
+        _ => unprocessable("Bobot soal harus lebih dari 0 dan paling besar 100"),
+    }
+}
+
+async fn parse_form(mut mp: Multipart) -> Result<Form, AppError> {
+    let bad = || AppError::Unprocessable("Data tidak valid".into());
+    let (mut text, mut qtype, mut points) = (String::new(), String::new(), None);
+    let (mut options, mut idx) = (vec![], vec![]);
+    let (mut image, mut remove_image) = (None, false);
+    while let Some(f) = mp.next_field().await.map_err(|_| bad())? {
+        let name = f.name().unwrap_or("").to_owned();
+        if name == "image" {
+            let b = f.bytes().await.map_err(|_| bad())?;
+            if !b.is_empty() {
+                if b.len() > MAX_IMAGE {
+                    return unprocessable("Gambar maksimal 300 KB");
+                }
+                let Some(mime) = sniff_image(&b) else {
+                    return unprocessable("Gambar harus JPEG atau PNG");
+                };
+                image = Some((b.to_vec(), mime));
+            }
+            continue;
+        }
+        let v = f.text().await.map_err(|_| bad())?;
+        match name.as_str() {
+            "text" => text = v.trim().to_owned(),
+            "qtype" => qtype = v,
+            "points" if !v.trim().is_empty() => points = Some(parse_points(&v)?),
+            "option_text" => options.push(v.trim().to_owned()),
+            "correct" => idx.push(v.trim().parse::<usize>().map_err(|_| bad())?),
+            "remove_image" => remove_image = v.trim() == "1",
+            _ => {}
+        }
+    }
+    if text.is_empty() {
+        return unprocessable("Teks soal wajib diisi");
+    }
+    if qtype != "SINGLE" && qtype != "MULTI" {
+        return unprocessable("Tipe soal harus SINGLE atau MULTI");
+    }
+    if !(2..=6).contains(&options.len()) || options.iter().any(String::is_empty) {
+        return unprocessable("Soal harus punya 2 sampai 6 opsi yang terisi");
+    }
+    let mut correct = vec![false; options.len()];
+    for i in idx {
+        *correct.get_mut(i).ok_or_else(|| {
+            AppError::Unprocessable("Kunci jawaban merujuk opsi yang tidak ada".into())
+        })? = true;
+    }
+    let n = correct.iter().filter(|c| **c).count();
+    if qtype == "SINGLE" && n != 1 {
+        return unprocessable("Soal pilihan tunggal harus punya tepat satu kunci");
+    }
+    if n == 0 {
+        return unprocessable("Soal pilihan ganda harus punya minimal satu kunci");
+    }
+    Ok(Form {
+        text,
+        qtype,
+        points: points.unwrap_or(1.0),
+        options,
+        correct,
+        image,
+        remove_image,
+    })
+}
+
+async fn load(
+    db: &PgPool,
+    exam: Option<Uuid>,
+    id: Option<Uuid>,
+) -> Result<Vec<QuestionDto>, AppError> {
+    let qs: Vec<QRow> = sqlx::query_as(
+        "SELECT id, no, text, qtype, points::float8 AS points, image IS NOT NULL AS has_image \
+         FROM questions WHERE ($1::uuid IS NULL OR exam_id=$1) AND ($2::uuid IS NULL OR id=$2) \
+         ORDER BY no",
+    )
+    .bind(exam)
+    .bind(id)
+    .fetch_all(db)
+    .await?;
+    let ids: Vec<Uuid> = qs.iter().map(|q| q.id).collect();
+    let opts: Vec<(Uuid, Uuid, String, bool)> = sqlx::query_as(
+        "SELECT question_id, id, text, is_correct FROM options WHERE question_id = ANY($1) \
+         ORDER BY ord",
+    )
+    .bind(&ids)
+    .fetch_all(db)
+    .await?;
+    Ok(qs
+        .into_iter()
+        .map(|q| QuestionDto {
+            options: opts
+                .iter()
+                .filter(|o| o.0 == q.id)
+                .map(|o| OptionDto {
+                    id: o.1,
+                    text: o.2.clone(),
+                    is_correct: o.3,
+                })
+                .collect(),
+            id: q.id,
+            no: q.no,
+            text: q.text,
+            qtype: q.qtype,
+            points: q.points,
+            has_image: q.has_image,
+        })
+        .collect())
+}
+
+/// Locks the exam row; 404 if absent, 409 if published.
+async fn lock_draft(tx: &mut PgConnection, exam: Uuid) -> Result<(), AppError> {
+    let st: Option<String> = sqlx::query_scalar("SELECT status FROM exams WHERE id=$1 FOR UPDATE")
+        .bind(exam)
+        .fetch_optional(&mut *tx)
+        .await?;
+    match st.as_deref() {
+        None => Err(AppError::NotFound("Ujian tidak ditemukan".into())),
+        // GB8: re-publish
+        Some("PUBLISHED") => Err(AppError::Conflict(PUBLISHED.into())),
+        _ => Ok(()),
+    }
+}
+
+async fn exam_of(db: &PgPool, id: Uuid) -> Result<Uuid, AppError> {
+    sqlx::query_scalar("SELECT exam_id FROM questions WHERE id=$1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(q_not_found)
+}
+
+fn qid(id: &str) -> Result<Uuid, AppError> {
+    id.parse().map_err(|_| q_not_found())
+}
+
+async fn put_options(tx: &mut PgConnection, q: Uuid, f: &Form) -> Result<(), AppError> {
+    for (i, (t, c)) in f.options.iter().zip(&f.correct).enumerate() {
+        sqlx::query(
+            "INSERT INTO options (id, question_id, ord, text, is_correct) VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(q)
+        .bind(i as i32)
+        .bind(t)
+        .bind(c)
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+fn image_args(f: &Form) -> (Option<&Vec<u8>>, Option<&'static str>) {
+    f.image
+        .as_ref()
+        .map_or((None, None), |(b, m)| (Some(b), Some(*m)))
+}
+
+async fn list(
+    _: RequireGuru,
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<QuestionDto>>, AppError> {
+    let id = parse_id(&id)?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM exams WHERE id=$1)")
+        .bind(id)
+        .fetch_one(&st.pool)
+        .await?;
+    if !exists {
+        return Err(AppError::NotFound("Ujian tidak ditemukan".into()));
+    }
+    Ok(Json(load(&st.pool, Some(id), None).await?))
+}
+
+async fn create(
+    _: RequireGuru,
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    mp: Multipart,
+) -> Result<(StatusCode, Json<QuestionDto>), AppError> {
+    let exam = parse_id(&id)?;
+    let f = parse_form(mp).await?;
+    let mut tx = st.pool.begin().await?;
+    lock_draft(&mut tx, exam).await?;
+    let q = Uuid::new_v4();
+    let (img, mime) = image_args(&f);
+    sqlx::query(
+        "INSERT INTO questions (id, exam_id, no, text, qtype, points, image, image_mime) VALUES \
+         ($1,$2,(SELECT COALESCE(MAX(no),0)+1 FROM questions WHERE exam_id=$2),$3,$4,\
+         $5::float8::numeric,$6,$7)",
+    )
+    .bind(q)
+    .bind(exam)
+    .bind(&f.text)
+    .bind(&f.qtype)
+    .bind(f.points)
+    .bind(img)
+    .bind(mime)
+    .execute(&mut *tx)
+    .await?;
+    put_options(&mut tx, q, &f).await?;
+    tx.commit().await?;
+    let dto = load(&st.pool, None, Some(q)).await?.remove(0);
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+async fn update(
+    _: RequireGuru,
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    mp: Multipart,
+) -> Result<Json<QuestionDto>, AppError> {
+    let q = qid(&id)?;
+    let f = parse_form(mp).await?;
+    let exam = exam_of(&st.pool, q).await?;
+    let mut tx = st.pool.begin().await?;
+    lock_draft(&mut tx, exam).await?;
+    let (img, mime) = image_args(&f);
+    let n = sqlx::query(
+        "UPDATE questions SET text=$2, qtype=$3, points=$4::float8::numeric, \
+         image = CASE WHEN $5::bytea IS NOT NULL THEN $5 WHEN $7 THEN NULL ELSE image END, \
+         image_mime = CASE WHEN $5::bytea IS NOT NULL THEN $6 WHEN $7 THEN NULL ELSE image_mime END \
+         WHERE id=$1",
+    )
+    .bind(q)
+    .bind(&f.text)
+    .bind(&f.qtype)
+    .bind(f.points)
+    .bind(img)
+    .bind(mime)
+    .bind(f.remove_image)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(q_not_found()); // deleted concurrently
+    }
+    sqlx::query("DELETE FROM options WHERE question_id=$1")
+        .bind(q)
+        .execute(&mut *tx)
+        .await?;
+    put_options(&mut tx, q, &f).await?;
+    tx.commit().await?;
+    Ok(Json(load(&st.pool, None, Some(q)).await?.remove(0)))
+}
+
+async fn delete(
+    _: RequireGuru,
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let q = qid(&id)?;
+    let exam = exam_of(&st.pool, q).await?;
+    let mut tx = st.pool.begin().await?;
+    lock_draft(&mut tx, exam).await?;
+    let no: Option<i32> = sqlx::query_scalar("DELETE FROM questions WHERE id=$1 RETURNING no")
+        .bind(q)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let no = no.ok_or_else(q_not_found)?;
+    // Two steps: a single `no = no - 1` can hit UNIQUE(exam_id, no) mid-update.
+    for sql in [
+        "UPDATE questions SET no = -(no - 1) WHERE exam_id=$1 AND no > $2",
+        "UPDATE questions SET no = -no WHERE exam_id=$1 AND no < 0",
+    ] {
+        sqlx::query(sql)
+            .bind(exam)
+            .bind(no)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn image(
+    _: RequireGuru,
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, AppError> {
+    let row: Option<(Vec<u8>, String)> =
+        sqlx::query_as("SELECT image, image_mime FROM questions WHERE id=$1 AND image IS NOT NULL")
+            .bind(qid(&id)?)
+            .fetch_optional(&st.pool)
+            .await?;
+    let (b, m) = row.ok_or_else(|| AppError::NotFound("Gambar tidak ditemukan".into()))?;
+    Ok(([(header::CONTENT_TYPE, m)], b).into_response())
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/guru/exams/:id/questions", get(list).post(create))
+        .route("/api/guru/questions/:id", put(update).delete(delete))
+        .route("/api/guru/questions/:id/image", get(image))
+}
