@@ -51,7 +51,8 @@ Body `{"username":"guru2","name":"Pak Budi","password":"secret123"}`. Creates a 
 ### POST /api/guru/admin/students/import
 multipart, field `file` (CSV). Header `nisn,nama,kelas,password`. Existing NISN is upserted (password re-hashed).
 - 200 `{"imported":30}`
-- 422 `{"error":"Berkas terlalu besar"}` if file > 1 MB, or no `file` field
+- 422 `{"error":"Berkas terlalu besar"}` if file > 1 MB
+- 422 `{"error":"Berkas CSV wajib diisi"}` if the `file` field is missing
 - 422 `{"errors":[{"line":3,"message":"NISN harus berupa angka"},{"line":5,"message":"NISN dobel dengan baris 2"}]}`
 
 ### POST /api/guru/admin/students/{nisn}/reset-password

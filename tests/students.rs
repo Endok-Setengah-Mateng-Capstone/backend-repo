@@ -67,7 +67,11 @@ async fn oversized_and_missing_file_rejected(pool: PgPool) {
     let (st, b) = common::send_multipart(&app, IMPORT, &admin, &[("file", "s.csv", &big)]).await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(b["error"], "Berkas terlalu besar");
-    let (st, _) = common::send_multipart(&app, IMPORT, &admin, &[("other", "", b"x")]).await;
+    let huge = vec![b'a'; 5 * 1024 * 1024];
+    let (st, b) = common::send_multipart(&app, IMPORT, &admin, &[("file", "s.csv", &huge)]).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(b["error"], "Berkas terlalu besar");
+    let (st, b) = common::send_multipart(&app, IMPORT, &admin, &[("other", "", b"x")]).await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 }
 

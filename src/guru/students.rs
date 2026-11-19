@@ -43,10 +43,18 @@ async fn import(
     mut mp: Multipart,
 ) -> Result<Response, AppError> {
     let bad = || AppError::Unprocessable("Berkas CSV wajib diisi".into());
+    // multipart read errors are body-limit hits (413) or malformed bodies
+    let read_err = |e: axum::extract::multipart::MultipartError| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            AppError::Unprocessable("Berkas terlalu besar".into())
+        } else {
+            bad()
+        }
+    };
     let mut data = None;
-    while let Some(field) = mp.next_field().await.map_err(|_| bad())? {
+    while let Some(field) = mp.next_field().await.map_err(read_err)? {
         if field.name() == Some("file") {
-            data = Some(field.bytes().await.map_err(|_| bad())?);
+            data = Some(field.bytes().await.map_err(read_err)?);
             break;
         }
     }

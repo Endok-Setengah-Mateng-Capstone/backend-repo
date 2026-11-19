@@ -26,7 +26,10 @@ fn err(line: usize, m: impl Into<String>) -> RowError {
 /// Line numbers are 1-based including the header. Any error means no rows are returned.
 pub fn parse_students(bytes: &[u8]) -> Result<Vec<StudentRow>, Vec<RowError>> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let first = bytes.split(|&b| b == b'\n').next().unwrap_or(&[]);
+    let first = bytes
+        .split(|&b| b == b'\n')
+        .find(|l| !l.iter().all(u8::is_ascii_whitespace))
+        .unwrap_or(&[]);
     let delim = if first.contains(&b';') { b';' } else { b',' };
     let mut rdr = csv::ReaderBuilder::new()
         .delimiter(delim)
@@ -119,6 +122,27 @@ mod tests {
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].nisn, "111");
         assert_eq!(r[0].class_name, "XII");
+    }
+
+    #[test]
+    fn delimiter_detected_after_leading_blank_lines_and_quoted_semicolon() {
+        let r = parse_students(
+            b"
+
+  
+nisn;nama;kelas;password
+111;\"Ani; Binti\";XII;pw
+",
+        )
+        .unwrap();
+        assert_eq!(r[0].name, "Ani; Binti");
+        let r = parse_students(
+            b"nisn,nama,kelas,password
+111,\"A;B\",XII,pw
+",
+        )
+        .unwrap();
+        assert_eq!(r[0].name, "A;B");
     }
 
     #[test]
