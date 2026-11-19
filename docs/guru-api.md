@@ -218,7 +218,7 @@ Roster: active students eligible for the exam (`exams.class_name IS NULL` or equ
 `correct`/`total` are question counts. A question is correct only on an exact set match of selected options (empty = wrong; unanswered = wrong). `scorePoints` is the sum of `points` of correct questions, `maxPoints` the sum of all `points`, `nilai = scorePoints / maxPoints x 100` rounded to 2 decimals. `status` is `SUDAH_KUMPUL` or `BELUM_KUMPUL` (`submittedAtWib` null). `noContactDuringExam` and `clockUnverifiedCount` arrive with GB13.
 
 ### GET /api/guru/exams/{id}/results.csv
-`text/csv; charset=utf-8` with the same formula guard as review.csv.
+`text/csv; charset=utf-8` with the same formula guard as review.csv. Columns: NISN, Nama, Kelas, Benar, Total, Poin, Poin Maks, Nilai, Dikumpulkan, Status, Pelanggaran. 404 for an unknown exam id. A exam with 0 questions gives `nilai` 0.
 
 ## Readiness (GB12), role GURU or ADMIN
 
