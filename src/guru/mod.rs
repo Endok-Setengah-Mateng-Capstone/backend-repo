@@ -1,8 +1,8 @@
 pub mod accounts;
 pub mod auth;
 pub mod exams;
-pub mod students;
 pub mod questions;
+pub mod students;
 
 use crate::{error::AppError, AppState};
 use axum::{
