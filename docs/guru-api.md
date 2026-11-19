@@ -192,7 +192,7 @@ All query params optional. 200 `[ReviewRow]` (newest first). `onlyViolations=1` 
 `timeline` is ascending by time. 404 unknown student.
 
 ### GET /api/guru/exams/{id}/review.csv
-`Content-Type: text/csv; charset=utf-8`. Cells starting with `=`, `+`, `-` or `@` are prefixed with `'`.
+`Content-Type: text/csv; charset=utf-8`. Cells starting with `=`, `+`, `-`, `@`, tab or CR are prefixed with `'`.
 
 ## Live monitor (GB10, GB13), role GURU or ADMIN
 

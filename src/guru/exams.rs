@@ -98,7 +98,7 @@ fn not_found() -> AppError {
     AppError::NotFound("Ujian tidak ditemukan".into())
 }
 
-fn parse_id(id: &str) -> Result<Uuid, AppError> {
+pub(crate) fn parse_id(id: &str) -> Result<Uuid, AppError> {
     id.parse().map_err(|_| not_found())
 }
 
