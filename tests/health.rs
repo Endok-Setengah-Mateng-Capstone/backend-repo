@@ -20,6 +20,10 @@ async fn health_ok_and_schema_present(pool: PgPool) {
         "violations",
         "answers",
         "submissions",
+        "exam_readiness",
+        "exam_presence",
+        "device_bindings",
+        "device_alerts",
     ] {
         let n: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name=$1",
