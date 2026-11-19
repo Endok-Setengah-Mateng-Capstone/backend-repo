@@ -1,0 +1,57 @@
+{
+    "token": "K7MQ2XJ9",
+    "envelope": {
+        "examId": "exam-vector-1",
+        "title": "Vektor Uji 1",
+        "startAt": 1700000000000,
+        "endAt": 1700003600000,
+        "saltB64": "c2FsdHNhbHRzYWx0MTIzNA==",
+        "iterations": 120000,
+        "ivB64": "5CVaPijcw0f+yiem",
+        "cipherB64": "oICvtkTSGWChXUE7h/2+XTNLKNDzE5UoIhwewuAU++V2ceWZANdPrcWpX2ZRA14DpznY371Mz7DmqZzlrR+Pfq9UknahY29LtnIES5BPUu2ejLDTPEyi9v0gFN3vq8M8hD7y3hTDynR69qVel0ORvdYIQJTl05O5KgPSSjExUwGutgSf9mZwQrg63TBmQc5X4U+5vezdwzwbP/mquEGP4VJJ7bjSxnfFcWcFlLE1X7duIdnJH/73ccyPlgN67ifHHiT6YPSRjCQwvFnsGFj9Sql/l740vkz6L2oaIGCNqgtkU6BkUC7xjleKRzScJD3+B1JjswX2WDX9q/fohuTGz3JR936fcO9PwruXSI7LGAwT5QAF48OxcyXKBZPfTt6Wk7JA2M0g66KT98O7AIOVNxuse+0ERLZxZKYy9l/whD2YHvsMVR0jcrNOaSJ5u/qzECrYG3yjUwncy9WoeMTE5FVhEkdvSXPjscEYcx4QrNG+3oBEidbD2a6DNrXWWgVZQqZiJ6Ih49AWelfXWCRMsVFDVjRTAfUchzwpZvT4w+pE/i3hE/+LkprVsxXMIYgxowJHKnNmcCm9cZ69MDl97TSMgan4TGgcH9kL+HloAWmkm/qyUKrnHsCdbg=="
+    },
+    "content": {
+        "questions": [
+            {
+                "id": "q1",
+                "no": 1,
+                "text": "Ibu kota Indonesia?",
+                "type": "SINGLE",
+                "options": [
+                    {
+                        "id": "a",
+                        "text": "Jakarta"
+                    },
+                    {
+                        "id": "b",
+                        "text": "Bandung"
+                    }
+                ],
+                "points": 2.5
+            },
+            {
+                "id": "q2",
+                "no": 2,
+                "text": "Pilih bilangan prima.",
+                "type": "MULTI",
+                "options": [
+                    {
+                        "id": "a",
+                        "text": "2"
+                    },
+                    {
+                        "id": "b",
+                        "text": "4"
+                    },
+                    {
+                        "id": "c",
+                        "text": "7"
+                    }
+                ],
+                "imageB64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+            }
+        ],
+        "shuffleQuestions": true,
+        "shuffleOptions": true
+    }
+}
