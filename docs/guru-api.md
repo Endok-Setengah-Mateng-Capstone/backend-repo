@@ -131,17 +131,23 @@ Same body as POST. 200 `ExamDto`; 404; 422 as POST. A PUBLISHED exam is not edit
 multipart fields: `text`, `qtype` (`SINGLE`|`MULTI`), `option_text` (repeated, 2-6), `correct` (repeated, 0-based option index), `points` (optional decimal, default 1; `2.5` or `2,5`), `image` (optional file).
 Rules: text non-empty; SINGLE has exactly 1 correct, MULTI at least 1; image is JPEG or PNG by magic bytes and at most 300 KB (307200 bytes); `points` greater than 0 and at most 100 with at most 2 decimals.
 - 201 `QuestionDto`
-- 422 `{"error":"..."}`, for example `{"error":"Bobot soal harus lebih dari 0 dan paling besar 100"}`, `{"error":"Soal pilihan tunggal harus punya tepat satu kunci"}`, `{"error":"Gambar harus JPEG atau PNG"}`, `{"error":"Gambar maksimal 300 KB"}`
-- 404 unknown exam. 409 `{"error":"Batalkan terbit dulu sebelum mengubah soal"}` when the exam is PUBLISHED (POST, PUT and DELETE; GB8 replaces this with re-publish and a `version` bump).
+- 422 `{"error":"..."}`, one of: `Data tidak valid` (malformed multipart or non-numeric `correct`), `Teks soal wajib diisi`, `Tipe soal harus SINGLE atau MULTI`, `Soal harus punya 2 sampai 6 opsi yang terisi`, `Kunci jawaban merujuk opsi yang tidak ada`, `Soal pilihan tunggal harus punya tepat satu kunci`, `Soal pilihan ganda harus punya minimal satu kunci`, `Bobot soal harus lebih dari 0 dan paling besar 100`, `Gambar harus JPEG atau PNG`, `Gambar maksimal 300 KB`
+- 404 `Ujian tidak ditemukan`. 409 `{"error":"Batalkan terbit dulu sebelum mengubah soal"}` when the exam is PUBLISHED (POST, PUT and DELETE; GB8 replaces this with re-publish and a `version` bump).
 
 ### PUT /api/guru/questions/{id}
-Same multipart fields as POST, plus `remove_image=1` to delete the image. 200 `QuestionDto`; 404; 422.
+Same multipart fields as POST, plus `remove_image=1` to delete the image. Options are updated in place by form order (`ord`), so option ids stay stable for existing positions; extra trailing options are deleted, new ones inserted.
+- 200 `QuestionDto`
+- 422 same messages as POST
+- 404 `Soal tidak ditemukan` (or `Ujian tidak ditemukan`)
+- 409 `{"error":"Batalkan terbit dulu sebelum mengubah soal"}` when the exam is PUBLISHED
 
 ### DELETE /api/guru/questions/{id}
-204; remaining questions are renumbered contiguously from 1. 404.
+204; remaining questions are renumbered contiguously from 1.
+- 404 `Soal tidak ditemukan`
+- 409 `{"error":"Batalkan terbit dulu sebelum mengubah soal"}` when the exam is PUBLISHED
 
 ### GET /api/guru/questions/{id}/image
-200 raw bytes with `Content-Type: image/jpeg` or `image/png`; 404 if none.
+200 raw bytes with `Content-Type: image/jpeg` or `image/png` and `X-Content-Type-Options: nosniff`; 404 `Gambar tidak ditemukan` if none (or unknown id).
 
 ### POST /api/guru/exams/{id}/questions/import
 multipart, field `file` (CSV). Header `soal,tipe,opsi_a,opsi_b,opsi_c,opsi_d,opsi_e,kunci,poin`.
