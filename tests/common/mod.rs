@@ -92,6 +92,16 @@ pub async fn send_multipart(
     cookie: &str,
     parts: &[(&str, &str, &[u8])],
 ) -> (StatusCode, Value) {
+    send_multipart_as(app, Method::POST, path, cookie, parts).await
+}
+
+pub async fn send_multipart_as(
+    app: &Router,
+    method: Method,
+    path: &str,
+    cookie: &str,
+    parts: &[(&str, &str, &[u8])],
+) -> (StatusCode, Value) {
     let boundary = "XBOUNDARYX";
     let mut body: Vec<u8> = Vec::new();
     for (name, filename, data) in parts {
@@ -109,7 +119,7 @@ pub async fn send_multipart(
         body.extend_from_slice(b"\r\n");
     }
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    let req = base(Method::POST, path, cookie)
+    let req = base(method, path, cookie)
         .header(
             header::CONTENT_TYPE,
             format!("multipart/form-data; boundary={boundary}"),
