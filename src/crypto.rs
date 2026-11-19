@@ -43,14 +43,19 @@ pub struct QuestionContent {
     pub id: String,
     pub no: i32,
     pub text: String,
-    /// "SINGLE" | "MULTI"
     #[serde(rename = "type")]
-    pub qtype: String,
+    pub qtype: QuestionType,
     #[serde(default = "one")]
     pub points: f64,
     pub options: Vec<OptionContent>,
     #[serde(default)]
     pub image_b64: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub enum QuestionType {
+    SINGLE,
+    MULTI,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
@@ -101,6 +106,9 @@ pub fn seal(content: &ExamContent, token: &str, meta: EnvelopeMeta) -> Envelope 
 }
 
 pub fn open(env: &Envelope, token: &str) -> Result<ExamContent, CryptoError> {
+    if !(10_000..=1_000_000).contains(&env.iterations) {
+        return Err(CryptoError);
+    }
     let salt = B64.decode(&env.salt_b64).map_err(|_| CryptoError)?;
     let iv: [u8; 12] = B64
         .decode(&env.iv_b64)

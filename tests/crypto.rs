@@ -71,3 +71,20 @@ fn points_defaults_to_one_when_absent() {
     let c: ExamContent = serde_json::from_str(r#"{"questions":[]}"#).unwrap();
     assert!(!c.shuffle_questions && !c.shuffle_options);
 }
+
+#[test]
+fn absurd_iterations_rejected() {
+    let (token, mut env, _) = fixture();
+    for it in [0, 9_999, 1_000_001, u32::MAX] {
+        env.iterations = it;
+        assert!(open(&env, &token).is_err());
+    }
+}
+
+#[test]
+fn invalid_question_type_rejected() {
+    assert!(serde_json::from_str::<QuestionContent>(
+        r#"{"id":"q","no":1,"text":"t","type":"ESSAY","options":[]}"#
+    )
+    .is_err());
+}
