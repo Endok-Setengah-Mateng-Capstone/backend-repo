@@ -127,7 +127,7 @@ Same body as POST. 200 `ExamDto`; 404; 422 as POST. Editing a published exam re-
 
 ### POST /api/guru/exams/{id}/questions
 multipart fields: `text`, `qtype` (`SINGLE`|`MULTI`), `option_text` (repeated, 2-6), `correct` (repeated, 0-based option index), `points` (optional decimal, default 1; `2.5` or `2,5`), `image` (optional file).
-Rules: text non-empty; SINGLE has exactly 1 correct, MULTI at least 1; image is JPEG or PNG by magic bytes and at most 300 KB; `points` greater than 0 and at most 100 with at most 2 decimals.
+Rules: text non-empty; SINGLE has exactly 1 correct, MULTI at least 1; image is JPEG or PNG by magic bytes and at most 300 KB (307200 bytes); `points` greater than 0 and at most 100 with at most 2 decimals.
 - 201 `QuestionDto`
 - 422 `{"error":"..."}`, for example `{"error":"Bobot soal harus lebih dari 0 dan paling besar 100"}`, `{"error":"Soal pilihan tunggal harus punya tepat satu kunci"}`, `{"error":"Gambar harus JPEG atau PNG"}`, `{"error":"Gambar maksimal 300 KB"}`
 - 404 unknown exam. Editing a published exam's questions bumps `version`.
