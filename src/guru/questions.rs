@@ -1,4 +1,8 @@
-use super::{auth::RequireGuru, exams::parse_id};
+use super::{
+    auth::RequireGuru,
+    exams::parse_id,
+    publish::{lock_exam, republish},
+};
 use crate::{error::AppError, AppState};
 use axum::{
     extract::{Multipart, Path, State},
@@ -12,7 +16,6 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 const MAX_IMAGE: usize = 307_200;
-const PUBLISHED: &str = "Batalkan terbit dulu sebelum mengubah soal";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -193,18 +196,20 @@ async fn load(
         .collect())
 }
 
-/// Locks the exam row; 404 if absent, 409 if published.
-async fn lock_draft(tx: &mut PgConnection, exam: Uuid) -> Result<(), AppError> {
-    let st: Option<String> = sqlx::query_scalar("SELECT status FROM exams WHERE id=$1 FOR UPDATE")
-        .bind(exam)
-        .fetch_optional(&mut *tx)
-        .await?;
-    match st.as_deref() {
-        None => Err(AppError::NotFound("Ujian tidak ditemukan".into())),
-        // GB8: re-publish
-        Some("PUBLISHED") => Err(AppError::Conflict(PUBLISHED.into())),
-        _ => Ok(()),
+/// Locks the exam row; 404 if absent. Returns whether it is PUBLISHED (then re-publish before commit).
+async fn lock(tx: &mut PgConnection, exam: Uuid) -> Result<bool, AppError> {
+    lock_exam(tx, exam)
+        .await?
+        .map(|s| s == "PUBLISHED")
+        .ok_or_else(|| AppError::NotFound("Ujian tidak ditemukan".into()))
+}
+
+/// Re-publishes inside the edit's transaction; an invalid result rolls the edit back (422).
+async fn finish(tx: &mut PgConnection, exam: Uuid, published: bool) -> Result<(), AppError> {
+    if published {
+        republish(tx, exam, false).await?;
     }
+    Ok(())
 }
 
 async fn exam_of(db: &PgPool, id: Uuid) -> Result<Uuid, AppError> {
@@ -279,7 +284,7 @@ async fn create(
     let exam = parse_id(&id)?;
     let f = parse_form(mp).await?;
     let mut tx = st.pool.begin().await?;
-    lock_draft(&mut tx, exam).await?;
+    let published = lock(&mut tx, exam).await?;
     let q = Uuid::new_v4();
     let (img, mime) = image_args(&f);
     sqlx::query(
@@ -297,6 +302,7 @@ async fn create(
     .execute(&mut *tx)
     .await?;
     put_options(&mut tx, q, &f).await?;
+    finish(&mut tx, exam, published).await?;
     tx.commit().await?;
     let dto = load(&st.pool, None, Some(q))
         .await?
@@ -316,7 +322,7 @@ async fn update(
     let f = parse_form(mp).await?;
     let exam = exam_of(&st.pool, q).await?;
     let mut tx = st.pool.begin().await?;
-    lock_draft(&mut tx, exam).await?;
+    let published = lock(&mut tx, exam).await?;
     let (img, mime) = image_args(&f);
     let n = sqlx::query(
         "UPDATE questions SET text=$2, qtype=$3, points=$4::float8::numeric, \
@@ -344,6 +350,7 @@ async fn update(
         .execute(&mut *tx)
         .await?;
     put_options(&mut tx, q, &f).await?;
+    finish(&mut tx, exam, published).await?;
     tx.commit().await?;
     let dto = load(&st.pool, None, Some(q))
         .await?
@@ -361,7 +368,7 @@ async fn delete(
     let q = qid(&id)?;
     let exam = exam_of(&st.pool, q).await?;
     let mut tx = st.pool.begin().await?;
-    lock_draft(&mut tx, exam).await?;
+    let published = lock(&mut tx, exam).await?;
     let no: Option<i32> = sqlx::query_scalar("DELETE FROM questions WHERE id=$1 RETURNING no")
         .bind(q)
         .fetch_optional(&mut *tx)
@@ -378,6 +385,7 @@ async fn delete(
             .execute(&mut *tx)
             .await?;
     }
+    finish(&mut tx, exam, published).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

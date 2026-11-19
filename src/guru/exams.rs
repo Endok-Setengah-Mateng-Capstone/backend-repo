@@ -1,4 +1,7 @@
-use super::auth::RequireGuru;
+use super::{
+    auth::RequireGuru,
+    publish::{lock_exam, republish},
+};
 use crate::{
     error::AppError,
     extract::JsonBody,
@@ -102,7 +105,7 @@ pub(super) fn parse_id(id: &str) -> Result<Uuid, AppError> {
     id.parse().map_err(|_| not_found())
 }
 
-async fn fetch(st: &AppState, id: Uuid) -> Result<ExamDto, AppError> {
+pub(super) async fn fetch(st: &AppState, id: Uuid) -> Result<ExamDto, AppError> {
     sqlx::query_as::<_, ExamRow>(&format!("{SELECT} WHERE e.id = $1"))
         .bind(id)
         .fetch_optional(&st.pool)
@@ -182,10 +185,10 @@ async fn update(
 ) -> Result<Json<ExamDto>, AppError> {
     let id = parse_id(&id)?;
     let (title, s, e, class) = validate(&r)?;
-    // GB8: replace the 409 below with re-publish through publish()
-    let n = sqlx::query(
-        "UPDATE exams SET title=$2, subject=$3, start_at=$4, end_at=$5, shuffle_questions=$6, \
-         shuffle_options=$7, class_name=$8 WHERE id=$1 AND status='DRAFT'",
+    let mut tx = st.pool.begin().await?;
+    let status = lock_exam(&mut tx, id).await?.ok_or_else(not_found)?;
+    sqlx::query(
+        "UPDATE exams SET title=$2, subject=$3, start_at=$4, end_at=$5, shuffle_questions=$6,          shuffle_options=$7, class_name=$8 WHERE id=$1",
     )
     .bind(id)
     .bind(title)
@@ -195,15 +198,12 @@ async fn update(
     .bind(r.shuffle_questions)
     .bind(r.shuffle_options)
     .bind(class)
-    .execute(&st.pool)
-    .await?
-    .rows_affected();
-    if n == 0 {
-        fetch(&st, id).await?; // 404 if absent
-        return Err(AppError::Conflict(
-            "Batalkan terbit dulu sebelum mengubah ujian".into(),
-        ));
+    .execute(&mut *tx)
+    .await?;
+    if status == "PUBLISHED" {
+        republish(&mut tx, id, false).await?;
     }
+    tx.commit().await?;
     Ok(Json(fetch(&st, id).await?))
 }
 

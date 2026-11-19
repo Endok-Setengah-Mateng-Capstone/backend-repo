@@ -223,30 +223,6 @@ async fn pointsDefaultOneAndOutOfRangeRejected(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn editingPublishedExamQuestionsConflicts409(pool: PgPool) {
-    let (app, c, e) = setup(&pool).await;
-    let (_, v) = post_q(&app, &c, &e, &SINGLE0).await;
-    let id = v["id"].as_str().unwrap();
-    sqlx::query("UPDATE exams SET status='PUBLISHED' WHERE id=$1::uuid")
-        .bind(&e)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let (s, v) = post_q(&app, &c, &e, &SINGLE0).await;
-    assert_eq!(s, StatusCode::CONFLICT);
-    assert_eq!(v["error"], "Batalkan terbit dulu sebelum mengubah soal");
-    let (s, _) = send_json(
-        &app,
-        Method::DELETE,
-        &format!("/api/guru/questions/{id}"),
-        &c,
-        json!(null),
-    )
-    .await;
-    assert_eq!(s, StatusCode::CONFLICT);
-}
-
-#[sqlx::test(migrations = "./migrations")]
 async fn editKeepsOptionIdsForSameOrd(pool: PgPool) {
     let (app, c, e) = setup(&pool).await;
     let (_, v) = post_q(&app, &c, &e, &SINGLE0).await;
