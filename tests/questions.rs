@@ -168,6 +168,11 @@ async fn jpegAcceptedAndServedWithMime(pool: PgPool) {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body.as_ref(), img.as_slice());
     let (s, v) = send_multipart_as(
         &app,
         Method::PUT,
@@ -239,4 +244,75 @@ async fn editingPublishedExamQuestionsConflicts409(pool: PgPool) {
     )
     .await;
     assert_eq!(s, StatusCode::CONFLICT);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn editKeepsOptionIdsForSameOrd(pool: PgPool) {
+    let (app, c, e) = setup(&pool).await;
+    let (_, v) = post_q(&app, &c, &e, &SINGLE0).await;
+    let id = v["id"].as_str().unwrap();
+    let ids: Vec<Value> = v["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].clone())
+        .collect();
+    let put = |parts: Vec<Part<'static>>| {
+        let (app, c, uri) = (app.clone(), c.clone(), format!("/api/guru/questions/{id}"));
+        async move { send_multipart_as(&app, Method::PUT, &uri, &c, &parts).await }
+    };
+    let (s, v) = put(vec![
+        ("text", "", b"Baru"),
+        ("qtype", "", b"SINGLE"),
+        ("option_text", "", b"A2"),
+        ("option_text", "", b"B2"),
+        ("option_text", "", b"C2"),
+        ("correct", "", b"1"),
+    ])
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let o = v["options"].as_array().unwrap();
+    assert_eq!(
+        (o[0]["id"].clone(), o[1]["id"].clone()),
+        (ids[0].clone(), ids[1].clone())
+    );
+    assert_eq!(
+        (o[0]["text"].as_str(), o[1]["isCorrect"].as_bool(), o.len()),
+        (Some("A2"), Some(true), 3)
+    );
+    let (_, v) = put(vec![
+        ("text", "", b"Baru"),
+        ("qtype", "", b"SINGLE"),
+        ("option_text", "", b"A2"),
+        ("option_text", "", b"B2"),
+        ("correct", "", b"0"),
+    ])
+    .await;
+    assert_eq!(v["options"].as_array().unwrap().len(), 2);
+    assert_eq!(v["options"][0]["id"], ids[0]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn imageWithoutCookieIs401(pool: PgPool) {
+    let (app, _, _) = setup(&pool).await;
+    let (s, _) = get_json(
+        &app,
+        &format!("/api/guru/questions/{}/image", uuid::Uuid::new_v4()),
+        "",
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn correctIndexOutOfRangeRejected422(pool: PgPool) {
+    let (app, c, e) = setup(&pool).await;
+    let (s, _) = post_q(
+        &app,
+        &c,
+        &e,
+        &[("qtype", "", b"SINGLE"), ("correct", "", b"5")],
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
 }

@@ -219,18 +219,31 @@ fn qid(id: &str) -> Result<Uuid, AppError> {
     id.parse().map_err(|_| q_not_found())
 }
 
+/// Upserts options by `ord`; existing rows keep their ids.
 async fn put_options(tx: &mut PgConnection, q: Uuid, f: &Form) -> Result<(), AppError> {
     for (i, (t, c)) in f.options.iter().zip(&f.correct).enumerate() {
-        sqlx::query(
-            "INSERT INTO options (id, question_id, ord, text, is_correct) VALUES ($1,$2,$3,$4,$5)",
+        let n = sqlx::query(
+            "UPDATE options SET text=$3, is_correct=$4 WHERE question_id=$1 AND ord=$2",
         )
-        .bind(Uuid::new_v4())
         .bind(q)
         .bind(i as i32)
         .bind(t)
         .bind(c)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+        if n == 0 {
+            sqlx::query(
+                "INSERT INTO options (id, question_id, ord, text, is_correct) VALUES ($1,$2,$3,$4,$5)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(q)
+            .bind(i as i32)
+            .bind(t)
+            .bind(c)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     Ok(())
 }
@@ -285,7 +298,11 @@ async fn create(
     .await?;
     put_options(&mut tx, q, &f).await?;
     tx.commit().await?;
-    let dto = load(&st.pool, None, Some(q)).await?.remove(0);
+    let dto = load(&st.pool, None, Some(q))
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(q_not_found)?;
     Ok((StatusCode::CREATED, Json(dto)))
 }
 
@@ -320,13 +337,20 @@ async fn update(
     if n == 0 {
         return Err(q_not_found()); // deleted concurrently
     }
-    sqlx::query("DELETE FROM options WHERE question_id=$1")
+    // Keep option ids stable per ord: answers.selected references them after re-publish.
+    sqlx::query("DELETE FROM options WHERE question_id=$1 AND ord >= $2")
         .bind(q)
+        .bind(f.options.len() as i32)
         .execute(&mut *tx)
         .await?;
     put_options(&mut tx, q, &f).await?;
     tx.commit().await?;
-    Ok(Json(load(&st.pool, None, Some(q)).await?.remove(0)))
+    let dto = load(&st.pool, None, Some(q))
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(q_not_found)?;
+    Ok(Json(dto))
 }
 
 async fn delete(
@@ -369,7 +393,14 @@ async fn image(
             .fetch_optional(&st.pool)
             .await?;
     let (b, m) = row.ok_or_else(|| AppError::NotFound("Gambar tidak ditemukan".into()))?;
-    Ok(([(header::CONTENT_TYPE, m)], b).into_response())
+    Ok((
+        [
+            (header::CONTENT_TYPE, m.as_str()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        b,
+    )
+        .into_response())
 }
 
 pub fn router() -> Router<AppState> {
