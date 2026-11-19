@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod exams;
 
 use crate::{error::AppError, AppState};
 use axum::{
@@ -31,5 +32,6 @@ async fn content_type_guard(req: Request, next: Next) -> Result<Response, AppErr
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(auth::router())
+        .merge(exams::router())
         .layer(middleware::from_fn(content_type_guard))
 }

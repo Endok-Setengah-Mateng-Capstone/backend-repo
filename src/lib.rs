@@ -3,6 +3,7 @@ pub mod crypto;
 pub mod error;
 pub mod extract;
 pub mod guru;
+pub mod time;
 
 use axum::{routing::get, Router};
 pub use config::Config;
