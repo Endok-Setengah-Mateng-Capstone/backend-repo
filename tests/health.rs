@@ -39,7 +39,7 @@ async fn login_as_creates_session_row(pool: PgPool) {
     let sid = c.strip_prefix("session=").unwrap();
     let n: i64 =
         sqlx::query_scalar("SELECT count(*) FROM sessions WHERE id=$1 AND expires_at > now()")
-            .bind(sid)
+            .bind(backend::guru::auth::session_key(sid))
             .fetch_one(&pool)
             .await
             .unwrap();

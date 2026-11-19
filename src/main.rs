@@ -15,6 +15,14 @@ async fn main() {
         .await
         .expect("db connect");
     sqlx::migrate!().run(&pool).await.expect("migrate");
+    if let (Ok(u), Ok(p)) = (
+        std::env::var("ADMIN_USERNAME"),
+        std::env::var("ADMIN_PASSWORD"),
+    ) {
+        backend::guru::auth::seed_admin(&pool, &u, &p)
+            .await
+            .expect("seed admin");
+    }
     let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
     axum::serve(listener, build_app(pool, cfg))

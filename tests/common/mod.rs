@@ -37,7 +37,7 @@ pub async fn login_as(_app: &Router, pool: &PgPool, role: &str) -> String {
     .unwrap();
     let sid = format!("test-{}", Uuid::new_v4().simple());
     sqlx::query("INSERT INTO sessions (id, user_id, expires_at) VALUES ($1,$2, now() + interval '12 hours')")
-        .bind(&sid)
+        .bind(backend::guru::auth::session_key(&sid))
         .bind(uid)
         .execute(pool)
         .await
