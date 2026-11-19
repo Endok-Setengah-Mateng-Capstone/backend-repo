@@ -8,7 +8,7 @@ Source of truth for the React SPA (`web-guru`) and the Rust handlers (plan tasks
 - JSON bodies and responses are camelCase.
 - Auth: cookie `session=<random id>`; `HttpOnly; SameSite=Strict; Path=/`, plus `Secure` when `COOKIE_SECURE=true`. Lifetime 12 hours. Sent automatically by the browser (`credentials: 'same-origin'`).
 - Roles: `ADMIN` (everything), `GURU` (exams, review, results). Routes marked `ADMIN` return 403 for `GURU`. All routes except `POST /login` return 401 without a valid, unexpired session.
-- Mutating requests (any non-GET) must use `Content-Type: application/json` or `multipart/form-data`; anything else returns **415** `{"error":"Content-Type tidak didukung"}`.
+- Mutating requests (any non-GET) must use `Content-Type: application/json` or `multipart/form-data`; anything else returns **415** `{"error":"Content-Type tidak didukung"}`. This includes non-GET routes that need no data (logout, delete, publish, regenerate-token, unpublish, toggle, reset-device): the client always sends the body `{}` with `Content-Type: application/json`. A non-GET request with no `Content-Type` is 415.
 - Error body: `{"error":"<pesan Indonesia>"}`. Statuses used: 401 (no/expired session), 403 (role), 404, 409 (state conflict), 415, 422 (validation).
 - CSV import errors (422): `{"errors":[{"line":3,"message":"NISN harus berupa angka"}]}`. Imports are atomic: any error means nothing is stored.
 - CSV files: UTF-8, optional BOM, delimiter `,` or `;` auto-detected, blank lines skipped. Line numbers are 1-based file lines (header = line 1).
@@ -82,7 +82,7 @@ No body (send `{}`). 200 `{"active":false}`. 404 unknown NISN.
   "questionCount": 0
 }
 ```
-`start`/`end` are WIB strings for form prefill. `status` is `DRAFT` or `PUBLISHED`. `token` is non-null only when published. `className:null` means all classes.
+`start`/`end` are WIB strings for form prefill. `status` is `DRAFT` or `PUBLISHED`. `token` is null until the first publish; it is kept (not cleared) after unpublish so the guru can still read it, and replaced by regenerate-token. `className:null` means all classes.
 
 ### GET /api/guru/exams
 200 `[ExamDto]`.
@@ -161,7 +161,7 @@ Builds and encrypts the package, sets `status:"PUBLISHED"`, `version` + 1, gener
 New token, `version` + 1; the old token no longer decrypts the new package. 409 if the exam is not published.
 
 ### POST /api/guru/exams/{id}/unpublish
-Back to `DRAFT`, token cleared. 404.
+Back to `DRAFT`, token kept, `version` unchanged; phones see the exam disappear from `GET /exams`. 404.
 
 ### Envelope (inside the package, produced by publish; never returned by guru routes)
 ```json
@@ -195,7 +195,7 @@ All query params optional. 200 `[ReviewRow]` (newest first). `onlyViolations=1` 
 ## Live monitor (GB10, GB13), role GURU or ADMIN
 
 ### GET /api/guru/exams/{id}/live
-Polling endpoint (no websocket). 200
+Polling endpoint (no websocket). Roster: every student with at least one row for this exam in `answers`, `violations`, `submissions`, `exam_presence` or `exam_readiness` (presence/readiness from GB12/GB13); students who never touched the exam are not listed here (the Readiness page shows the full class roster). 200
 ```json
 {
   "generatedAtWib": "20/11/2026 07:45 WIB",
@@ -209,7 +209,7 @@ Polling endpoint (no websocket). 200
 ## Results (GB11, GB13), role GURU or ADMIN
 
 ### GET /api/guru/exams/{id}/results
-200, sorted by name:
+Roster: active students eligible for the exam (`exams.class_name IS NULL` or equal to the student's class) plus any other student who has answers or a submission for it. 200, sorted by name:
 ```json
 [{"nisn":"1234567890","name":"Ani Lestari","className":"XII IPA 1","correct":8,"total":10,"scorePoints":17.5,"maxPoints":20,"nilai":87.5,"submittedAtWib":"20/11/2026 09:10 WIB","status":"SUDAH_KUMPUL","violationCount":2,"noContactDuringExam":false,"clockUnverifiedCount":0}]
 ```
