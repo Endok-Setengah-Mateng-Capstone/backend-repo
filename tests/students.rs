@@ -73,6 +73,7 @@ async fn oversized_and_missing_file_rejected(pool: PgPool) {
     assert_eq!(b["error"], "Berkas terlalu besar");
     let (st, b) = common::send_multipart(&app, IMPORT, &admin, &[("other", "", b"x")]).await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(b["error"], "Berkas CSV wajib diisi");
 }
 
 #[sqlx::test(migrations = "./migrations")]
