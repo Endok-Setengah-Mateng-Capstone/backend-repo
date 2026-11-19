@@ -98,7 +98,7 @@ Blank `className` is stored as NULL. 201 `ExamDto`. 422 `{"error":"Judul wajib d
 200 `ExamDto`; 404.
 
 ### PUT /api/guru/exams/{id}
-Same body as POST. 200 `ExamDto`; 404; 422 as POST. Editing a published exam re-publishes it (`version` increments).
+Same body as POST. 200 `ExamDto`; 404; 422 as POST. A PUBLISHED exam is not editable: 409 `{"error":"Batalkan terbit dulu sebelum mengubah ujian"}` (unpublish first; GB8 will replace this with re-publish, `version` increments).
 
 ### DELETE /api/guru/exams/{id}
 204 (DRAFT only). 409 `{"error":"Ujian yang sudah dipublikasikan tidak bisa dihapus"}`; 404.

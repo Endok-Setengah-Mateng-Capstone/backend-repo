@@ -137,6 +137,29 @@ async fn shuffleFlagsAndClassPersisted(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn editingPublishedExamRejected409(pool: PgPool) {
+    let app = app(pool.clone()).await;
+    let c = login_as(&app, &pool, "GURU").await;
+    let (_, v) = create(&app, &c, json!({})).await;
+    let id = v["id"].as_str().unwrap();
+    sqlx::query("UPDATE exams SET status='PUBLISHED', version=1 WHERE id=$1::uuid")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let p = format!("/api/guru/exams/{id}");
+    let (s, v) = send_json(&app, Method::PUT, &p, &c, body(json!({"title":"Baru"}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(v["error"], "Batalkan terbit dulu sebelum mengubah ujian");
+    let t: String = sqlx::query_scalar("SELECT title FROM exams WHERE id=$1::uuid")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(t, "UTS");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn unknownOrMalformedIdIs404(pool: PgPool) {
     let app = app(pool.clone()).await;
     let c = login_as(&app, &pool, "GURU").await;

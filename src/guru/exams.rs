@@ -182,10 +182,10 @@ async fn update(
 ) -> Result<Json<ExamDto>, AppError> {
     let id = parse_id(&id)?;
     let (title, s, e, class) = validate(&r)?;
-    // GB8: PUT on a PUBLISHED exam re-publishes through publish()
+    // GB8: replace the 409 below with re-publish through publish()
     let n = sqlx::query(
         "UPDATE exams SET title=$2, subject=$3, start_at=$4, end_at=$5, shuffle_questions=$6, \
-         shuffle_options=$7, class_name=$8 WHERE id=$1",
+         shuffle_options=$7, class_name=$8 WHERE id=$1 AND status='DRAFT'",
     )
     .bind(id)
     .bind(title)
@@ -199,7 +199,10 @@ async fn update(
     .await?
     .rows_affected();
     if n == 0 {
-        return Err(not_found());
+        fetch(&st, id).await?; // 404 if absent
+        return Err(AppError::Conflict(
+            "Batalkan terbit dulu sebelum mengubah ujian".into(),
+        ));
     }
     Ok(Json(fetch(&st, id).await?))
 }
