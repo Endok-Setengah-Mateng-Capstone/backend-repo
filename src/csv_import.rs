@@ -1,0 +1,148 @@
+use serde::Serialize;
+use std::collections::HashMap;
+
+#[derive(Debug, PartialEq)]
+pub struct StudentRow {
+    pub nisn: String,
+    pub name: String,
+    pub class_name: String,
+    pub password: String,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct RowError {
+    pub line: usize,
+    pub message: String,
+}
+
+fn err(line: usize, m: impl Into<String>) -> RowError {
+    RowError {
+        line,
+        message: m.into(),
+    }
+}
+
+/// Parses `nisn,nama,kelas,password` (delimiter `,` or `;`, optional UTF-8 BOM, blank lines skipped).
+/// Line numbers are 1-based including the header. Any error means no rows are returned.
+pub fn parse_students(bytes: &[u8]) -> Result<Vec<StudentRow>, Vec<RowError>> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let first = bytes.split(|&b| b == b'\n').next().unwrap_or(&[]);
+    let delim = if first.contains(&b';') { b';' } else { b',' };
+    let mut rdr = csv::ReaderBuilder::new()
+        .delimiter(delim)
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(bytes);
+    let (mut rows, mut errors) = (Vec::new(), Vec::new());
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut header_seen = false;
+    for rec in rdr.records() {
+        let rec = match rec {
+            Ok(r) => r,
+            Err(e) => {
+                let line = e.position().map_or(1, |p| p.line() as usize);
+                errors.push(err(
+                    line,
+                    "Baris tidak bisa dibaca (bukan teks UTF-8 yang valid)",
+                ));
+                continue;
+            }
+        };
+        let line = rec.position().map_or(1, |p| p.line() as usize);
+        if rec.iter().all(|f| f.trim().is_empty()) {
+            continue;
+        }
+        let f: Vec<&str> = rec.iter().map(str::trim).collect();
+        if !header_seen {
+            header_seen = true;
+            let ok = f.len() == 4
+                && ["nisn", "nama", "kelas", "password"]
+                    .iter()
+                    .zip(&f)
+                    .all(|(h, c)| h.eq_ignore_ascii_case(c));
+            if !ok {
+                errors.push(err(line, "Header harus: nisn,nama,kelas,password"));
+                break;
+            }
+            continue;
+        }
+        if f.len() != 4 {
+            errors.push(err(line, "Jumlah kolom harus 4 (nisn,nama,kelas,password)"));
+            continue;
+        }
+        let mut bad = false;
+        if f[0].is_empty() || !f[0].bytes().all(|b| b.is_ascii_digit()) {
+            errors.push(err(line, "NISN harus berupa angka"));
+            bad = true;
+        } else if let Some(first) = seen.get(f[0]) {
+            errors.push(err(line, format!("NISN dobel dengan baris {first}")));
+            bad = true;
+        } else {
+            seen.insert(f[0].to_owned(), line);
+        }
+        for (v, label) in [(f[1], "Nama"), (f[2], "Kelas"), (f[3], "Password")] {
+            if v.is_empty() {
+                errors.push(err(line, format!("{label} tidak boleh kosong")));
+                bad = true;
+            }
+        }
+        if !bad {
+            rows.push(StudentRow {
+                nisn: f[0].into(),
+                name: f[1].into(),
+                class_name: f[2].into(),
+                password: f[3].into(),
+            });
+        }
+    }
+    if !header_seen && errors.is_empty() {
+        errors.push(err(1, "Berkas kosong"));
+    } else if rows.is_empty() && errors.is_empty() {
+        errors.push(err(1, "Berkas tidak berisi data siswa"));
+    }
+    if errors.is_empty() {
+        Ok(rows)
+    } else {
+        Err(errors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_semicolon_with_bom() {
+        let r =
+            parse_students("\u{feff}nisn;nama;kelas;password\r\n\r\n111;Ani;XII;pw\r\n".as_bytes())
+                .unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].nisn, "111");
+        assert_eq!(r[0].class_name, "XII");
+    }
+
+    #[test]
+    fn duplicate_nisn_in_file_reports_lines() {
+        let e = parse_students(b"nisn,nama,kelas,password\n111,A,X,p\n\n222,B,X,p\n111,C,X,p\n")
+            .unwrap_err();
+        assert_eq!(e, vec![err(5, "NISN dobel dengan baris 2")]);
+    }
+
+    #[test]
+    fn non_numeric_nisn_reports_line() {
+        let e = parse_students(b"nisn,nama,kelas,password\n111,A,X,p\n12a,B,X,p\n").unwrap_err();
+        assert_eq!(e, vec![err(3, "NISN harus berupa angka")]);
+    }
+
+    #[test]
+    fn bad_header_wrong_columns_and_empty() {
+        assert_eq!(parse_students(b"a,b\n1,2\n").unwrap_err()[0].line, 1);
+        let e = parse_students(b"nisn,nama,kelas,password\n111,A,X\n").unwrap_err();
+        assert_eq!(e[0].line, 2);
+        assert_eq!(parse_students(b"").unwrap_err()[0].line, 1);
+        assert_eq!(
+            parse_students(b"nisn,nama,kelas,password\n").unwrap_err()[0].line,
+            1
+        );
+    }
+}

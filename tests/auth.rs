@@ -94,25 +94,12 @@ async fn me_without_cookie_is_401(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn guru_cannot_open_admin_route_403(pool: PgPool) {
-    use axum::{routing::get, Router};
-    use backend::{guru::auth::RequireAdmin, AppState, Config};
-    async fn admin_only(_: RequireAdmin) -> &'static str {
-        "ok"
-    }
-    let app = Router::new()
-        .route("/x", get(admin_only))
-        .with_state(AppState {
-            pool: pool.clone(),
-            cfg: Config {
-                cookie_secure: false,
-                database_url: String::new(),
-            },
-        });
+    let app = common::app(pool.clone()).await;
     let guru = common::login_as(&app, &pool, "GURU").await;
     let admin = common::login_as(&app, &pool, "ADMIN").await;
-    let (st, _) = common::get_json(&app, "/x", &guru).await;
+    let (st, _) = common::get_json(&app, "/api/guru/admin/accounts", &guru).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    let (st, _) = common::get_json(&app, "/x", &admin).await;
+    let (st, _) = common::get_json(&app, "/api/guru/admin/accounts", &admin).await;
     assert_eq!(st, StatusCode::OK);
 }
 
