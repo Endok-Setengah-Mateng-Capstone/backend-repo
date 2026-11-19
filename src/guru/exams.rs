@@ -182,11 +182,10 @@ async fn update(
 ) -> Result<Json<ExamDto>, AppError> {
     let id = parse_id(&id)?;
     let (title, s, e, class) = validate(&r)?;
-    // A published exam stays published; the version bump tells phones to re-download.
+    // GB8: PUT on a PUBLISHED exam re-publishes through publish()
     let n = sqlx::query(
         "UPDATE exams SET title=$2, subject=$3, start_at=$4, end_at=$5, shuffle_questions=$6, \
-         shuffle_options=$7, class_name=$8, version = version + (status = 'PUBLISHED')::int \
-         WHERE id=$1",
+         shuffle_options=$7, class_name=$8 WHERE id=$1",
     )
     .bind(id)
     .bind(title)

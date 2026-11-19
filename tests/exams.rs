@@ -155,20 +155,3 @@ async fn unknownOrMalformedIdIs404(pool: PgPool) {
         );
     }
 }
-
-#[sqlx::test(migrations = "./migrations")]
-async fn editingPublishedBumpsVersion(pool: PgPool) {
-    let app = app(pool.clone()).await;
-    let c = login_as(&app, &pool, "GURU").await;
-    let (_, v) = create(&app, &c, json!({})).await;
-    let id = v["id"].as_str().unwrap();
-    sqlx::query("UPDATE exams SET status='PUBLISHED', version=1, token='ABC' WHERE id=$1::uuid")
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let p = format!("/api/guru/exams/{id}");
-    let (_, v) = send_json(&app, Method::PUT, &p, &c, body(json!({"title":"Baru"}))).await;
-    assert_eq!(v["version"], 2);
-    assert_eq!(v["token"], "ABC");
-}
