@@ -1,4 +1,4 @@
-use crate::{error::AppError, AppState};
+use crate::{error::AppError, extract::JsonBody, AppState};
 use argon2::{
     password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier},
     Argon2,
@@ -43,11 +43,11 @@ pub struct CurrentUser {
     pub role: Role,
 }
 
-pub fn hash_password(p: &str) -> String {
+pub fn hash_password(p: &str) -> Result<String, AppError> {
     Argon2::default()
         .hash_password(p.as_bytes())
-        .expect("argon2 hash")
-        .to_string()
+        .map(|h| h.to_string())
+        .map_err(|e| AppError::Internal(e.to_string()))
 }
 
 pub fn verify_password(p: &str, hash: &str) -> bool {
@@ -124,14 +124,14 @@ impl FromRequestParts<AppState> for RequireAdmin {
 }
 
 /// Creates the admin account when the users table is empty.
-pub async fn seed_admin(pool: &PgPool, username: &str, password: &str) -> Result<(), sqlx::Error> {
+pub async fn seed_admin(pool: &PgPool, username: &str, password: &str) -> Result<(), AppError> {
     sqlx::query(
         "INSERT INTO users (id, username, name, role, password_hash) \
          SELECT $1, $2, 'Administrator', 'ADMIN', $3 WHERE NOT EXISTS (SELECT 1 FROM users)",
     )
     .bind(Uuid::new_v4())
     .bind(username)
-    .bind(hash_password(password))
+    .bind(hash_password(password)?)
     .execute(pool)
     .await?;
     Ok(())
@@ -150,7 +150,7 @@ fn set_cookie(st: &AppState, value: &str, max_age: u32) -> String {
 
 async fn login(
     State(st): State<AppState>,
-    Json(req): Json<LoginReq>,
+    JsonBody(req): JsonBody<LoginReq>,
 ) -> Result<Response, AppError> {
     static DUMMY: OnceLock<String> = OnceLock::new();
     let row: Option<(Uuid, String, String, String)> =
@@ -162,7 +162,7 @@ async fn login(
     let hash = row
         .as_ref()
         .map(|r| r.3.as_str())
-        .unwrap_or_else(|| DUMMY.get_or_init(|| hash_password("dummy")));
+        .unwrap_or_else(|| DUMMY.get_or_init(|| hash_password("dummy").unwrap_or_default()));
     let ok = verify_password(&req.password, hash);
     let (id, name, role, _) = match row {
         Some(r) if ok => r,

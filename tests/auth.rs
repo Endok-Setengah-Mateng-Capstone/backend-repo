@@ -4,6 +4,7 @@ use axum::{
     http::{header, Method, Request, StatusCode},
 };
 use backend::guru::auth::{hash_password, session_key};
+use http_body_util::BodyExt;
 use serde_json::json;
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -16,7 +17,7 @@ async fn seed(pool: &PgPool, role: &str) {
     .bind(Uuid::new_v4())
     .bind("Bu Siti")
     .bind(role)
-    .bind(hash_password("rahasia"))
+    .bind(hash_password("rahasia").unwrap())
     .execute(pool)
     .await
     .unwrap();
@@ -140,12 +141,63 @@ async fn expired_session_rejected_401(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn form_encoded_post_rejected_415(pool: PgPool) {
     let app = common::app(pool).await;
+    for ct in [Some("application/x-www-form-urlencoded"), None] {
+        let mut b = Request::builder().method("POST").uri("/api/guru/logout");
+        if let Some(ct) = ct {
+            b = b.header(header::CONTENT_TYPE, ct);
+        }
+        let res = app
+            .clone()
+            .oneshot(b.body(Body::from("a=b")).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v, json!({"error":"Content-Type tidak didukung"}));
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn malformed_login_body_is_422_json(pool: PgPool) {
+    let app = common::app(pool).await;
+    for body in ["{not json", r#"{"username":"a"}"#] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/guru/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["error"], "Data tidak valid");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn secure_flag_and_logout_clears_cookie(pool: PgPool) {
+    seed(&pool, "GURU").await;
+    let app = backend::build_app(
+        pool.clone(),
+        backend::Config {
+            cookie_secure: true,
+            database_url: String::new(),
+        },
+    );
+    let res = login_req(&app, "rahasia").await;
+    let c = res.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(c.contains("; Secure"));
     let req = Request::builder()
         .method("POST")
-        .uri("/api/guru/login")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("username=a&password=b"))
+        .uri("/api/guru/logout")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
         .unwrap();
     let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert!(res.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=0"));
 }
