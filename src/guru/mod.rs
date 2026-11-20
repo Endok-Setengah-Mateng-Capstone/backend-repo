@@ -4,6 +4,7 @@ pub mod exams;
 pub mod questions;
 pub mod readiness;
 pub mod review;
+pub mod results;
 pub mod students;
 
 use crate::{error::AppError, AppState};
@@ -39,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .merge(auth::router())
         .merge(exams::router())
         .merge(review::router())
+        .merge(results::router())
         .merge(accounts::router())
         .merge(students::router())
         .merge(questions::router())
