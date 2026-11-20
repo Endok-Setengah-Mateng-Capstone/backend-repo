@@ -1,3 +1,4 @@
+pub mod api;
 pub mod config;
 pub mod crypto;
 pub mod csv_export;
@@ -21,5 +22,6 @@ pub fn build_app(pool: PgPool, cfg: Config) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .merge(guru::router())
+        .merge(api::router())
         .with_state(AppState { pool, cfg })
 }

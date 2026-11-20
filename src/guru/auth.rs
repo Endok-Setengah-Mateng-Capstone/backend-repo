@@ -55,6 +55,12 @@ pub fn verify_password(p: &str, hash: &str) -> bool {
         .is_ok_and(|h| Argon2::default().verify_password(p.as_bytes(), &h).is_ok())
 }
 
+/// Hash verified for unknown accounts so timing does not reveal valid usernames/NISNs.
+pub fn dummy_hash() -> &'static str {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY.get_or_init(|| hash_password("dummy").unwrap_or_default())
+}
+
 /// Sessions are stored as sha256(cookie value), so a DB leak does not yield usable cookies.
 pub fn session_key(cookie_value: &str) -> String {
     Sha256::digest(cookie_value.as_bytes())
@@ -152,7 +158,6 @@ async fn login(
     State(st): State<AppState>,
     JsonBody(req): JsonBody<LoginReq>,
 ) -> Result<Response, AppError> {
-    static DUMMY: OnceLock<String> = OnceLock::new();
     let row: Option<(Uuid, String, String, String)> =
         sqlx::query_as("SELECT id, name, role, password_hash FROM users WHERE username = $1")
             .bind(&req.username)
@@ -162,7 +167,7 @@ async fn login(
     let hash = row
         .as_ref()
         .map(|r| r.3.as_str())
-        .unwrap_or_else(|| DUMMY.get_or_init(|| hash_password("dummy").unwrap_or_default()));
+        .unwrap_or_else(|| dummy_hash());
     let ok = verify_password(&req.password, hash);
     let (id, name, role, _) = match row {
         Some(r) if ok => r,

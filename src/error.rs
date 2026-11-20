@@ -10,6 +10,7 @@ pub enum AppError {
     Conflict(String),
     UnsupportedMediaType(String),
     Unprocessable(String),
+    TooManyRequests(String),
     Internal(String),
 }
 
@@ -22,6 +23,7 @@ impl IntoResponse for AppError {
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
             Self::UnsupportedMediaType(m) => (StatusCode::UNSUPPORTED_MEDIA_TYPE, m),
             Self::Unprocessable(m) => (StatusCode::UNPROCESSABLE_ENTITY, m),
+            Self::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             Self::Internal(m) => {
                 eprintln!("internal error: {m}");
                 (

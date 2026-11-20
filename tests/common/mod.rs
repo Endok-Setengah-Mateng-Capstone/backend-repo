@@ -128,3 +128,25 @@ pub async fn send_multipart_as(
         .unwrap();
     finish(app, req).await
 }
+
+/// Student API request (Bearer auth, optional JSON body).
+pub async fn api_json(
+    app: &Router,
+    method: Method,
+    path: &str,
+    token: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut b = Request::builder().method(method).uri(path);
+    if !token.is_empty() {
+        b = b.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let req = match body {
+        Some(v) => b
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(v.to_string())),
+        None => b.body(Body::empty()),
+    }
+    .unwrap();
+    finish(app, req).await
+}
