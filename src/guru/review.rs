@@ -18,11 +18,16 @@ use sqlx::FromRow;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+pub const VIOLATIONS: [&str; 5] = [
+    "APP_EXIT",
+    "SPLIT_SCREEN",
+    "FLOATING_PIP",
+    "NOTIFICATION_PANEL",
+    "COPY_PASTE",
+];
+
 pub fn is_violation(category: &str) -> bool {
-    matches!(
-        category,
-        "APP_EXIT" | "SPLIT_SCREEN" | "FLOATING_PIP" | "NOTIFICATION_PANEL" | "COPY_PASTE"
-    )
+    VIOLATIONS.contains(&category)
 }
 
 #[derive(FromRow)]
@@ -176,8 +181,65 @@ async fn csv(
     )
 }
 
+#[derive(FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveRow {
+    nisn: String,
+    name: String,
+    class_name: String,
+    violation_count: i64,
+    last_category: Option<String>,
+    #[serde(skip)]
+    last_seen: Option<DateTime<Utc>>,
+    #[sqlx(skip)]
+    last_seen_wib: Option<String>,
+}
+
+async fn live(
+    _: RequireGuru,
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let id = parse_id(&id)?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM exams WHERE id = $1)")
+        .bind(id)
+        .fetch_one(&st.pool)
+        .await?;
+    if !exists {
+        return Err(AppError::NotFound("Ujian tidak ditemukan".into()));
+    }
+    // One query: roster = union of every table with an exam row; events/presence aggregated per student.
+    let mut rows = sqlx::query_as::<_, LiveRow>(
+        "WITH roster AS (
+           SELECT nisn FROM answers WHERE exam_id = $1
+           UNION SELECT nisn FROM violations WHERE exam_id = $1
+           UNION SELECT nisn FROM submissions WHERE exam_id = $1
+           UNION SELECT nisn FROM exam_presence WHERE exam_id = $1
+           UNION SELECT nisn FROM exam_readiness WHERE exam_id = $1)
+         SELECT s.nisn, s.name, s.class_name,
+                (SELECT count(*) FROM violations v WHERE v.exam_id = $1 AND v.nisn = s.nisn AND v.category = ANY($2)) AS violation_count,
+                (SELECT v.category FROM violations v WHERE v.exam_id = $1 AND v.nisn = s.nisn
+                 ORDER BY v.started_at DESC, v.server_received_at DESC LIMIT 1) AS last_category,
+                GREATEST((SELECT max(v.server_received_at) FROM violations v WHERE v.exam_id = $1 AND v.nisn = s.nisn),
+                         (SELECT p.last_seen FROM exam_presence p WHERE p.exam_id = $1 AND p.nisn = s.nisn)) AS last_seen
+         FROM roster r JOIN students s ON s.nisn = r.nisn
+         ORDER BY violation_count DESC, s.name, s.nisn",
+    )
+    .bind(id)
+    .bind(&VIOLATIONS[..])
+    .fetch_all(&st.pool)
+    .await?;
+    for r in &mut rows {
+        r.last_seen_wib = r.last_seen.map(fmt_wib);
+    }
+    Ok(Json(
+        json!({"generatedAtWib": fmt_wib(Utc::now()), "rows": rows}),
+    ))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/guru/exams/:id/live", get(live))
         .route("/api/guru/exams/:id/review", get(list))
         .route("/api/guru/exams/:id/review.csv", get(csv))
         .route("/api/guru/exams/:id/review/:nisn", get(student))
