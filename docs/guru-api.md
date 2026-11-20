@@ -214,7 +214,7 @@ Polling endpoint (no websocket). Roster: every student with at least one row for
   ]
 }
 ```
-`violationCount` excludes info categories. `lastCategory`/`lastSeenWib` may be null. `contact` is `TERHUBUNG` (last seen within 2 minutes), `TERPUTUS`, or `TIDAK_PERNAH`. Sort: `TIDAK_PERNAH`/`TERPUTUS` first, then `violationCount` descending. (Until GB13 lands, rows lack `contact` and sort by `violationCount` only.)
+`violationCount` excludes info categories. `lastCategory`/`lastSeenWib` may be null. `contact` is `TERHUBUNG` (last seen within 2 minutes, boundary inclusive), `TERPUTUS`, or `TIDAK_PERNAH` (no contact between `start_at` and `end_at`). Sort: `TIDAK_PERNAH`/`TERPUTUS` first, then `violationCount` descending.
 
 ## Results (GB11, GB13), role GURU or ADMIN
 
@@ -223,7 +223,7 @@ Roster: active students eligible for the exam (`exams.class_name IS NULL` or equ
 ```json
 [{"nisn":"1234567890","name":"Ani Lestari","className":"XII IPA 1","correct":8,"total":10,"scorePoints":17.5,"maxPoints":20,"nilai":87.5,"submittedAtWib":"20/11/2026 09:10 WIB","status":"SUDAH_KUMPUL","violationCount":2,"noContactDuringExam":false,"clockUnverifiedCount":0}]
 ```
-`correct`/`total` are question counts. A question is correct only on an exact set match of selected options (empty = wrong; unanswered = wrong; any unparsable option id makes the question wrong). `scorePoints` is the sum of `points` of correct questions, `maxPoints` the sum of all `points` (both rounded to 2 decimals), `nilai = scorePoints / maxPoints x 100` rounded to 2 decimals. `status` is `SUDAH_KUMPUL` or `BELUM_KUMPUL` (`submittedAtWib` null). `noContactDuringExam` and `clockUnverifiedCount` arrive with GB13.
+`correct`/`total` are question counts. A question is correct only on an exact set match of selected options (empty = wrong; unanswered = wrong; any unparsable option id makes the question wrong). `scorePoints` is the sum of `points` of correct questions, `maxPoints` the sum of all `points` (both rounded to 2 decimals), `nilai = scorePoints / maxPoints x 100` rounded to 2 decimals. `status` is `SUDAH_KUMPUL` or `BELUM_KUMPUL` (`submittedAtWib` null). `noContactDuringExam` is true when the student has no presence `last_seen` and no violation `server_received_at` between the exam `start_at` and `end_at`; `clockUnverifiedCount` counts `CLOCK_UNVERIFIED` events.
 
 ### GET /api/guru/exams/{id}/results.csv
 `text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="hasil-<examId>.csv"`, UTF-8 BOM, `;` delimiter, same formula guard as review.csv. Columns: NISN, Nama, Kelas, Benar, Total, Poin, Poin Maks, Nilai, Dikumpulkan, Status, Pelanggaran. 404 for an unknown exam id. A exam with 0 questions gives `nilai` 0.

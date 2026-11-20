@@ -36,6 +36,8 @@ struct Row {
     submitted_at_wib: Option<String>,
     status: &'static str,
     violation_count: i64,
+    no_contact_during_exam: bool,
+    clock_unverified_count: i64,
 }
 
 #[derive(FromRow)]
@@ -45,6 +47,8 @@ struct Student {
     class_name: String,
     submitted_at: Option<DateTime<Utc>>,
     violations: i64,
+    no_contact: bool,
+    clock_unverified: i64,
 }
 
 fn round2(x: f64) -> f64 {
@@ -97,8 +101,11 @@ async fn compute(st: &AppState, id: &str) -> Result<Vec<Row>, AppError> {
     let students: Vec<Student> = sqlx::query_as(
         "SELECT s.nisn, s.name, s.class_name, sub.submitted_at,
            (SELECT count(*) FROM violations v WHERE v.exam_id=$1 AND v.nisn=s.nisn
-              AND v.category IN ('APP_EXIT','SPLIT_SCREEN','FLOATING_PIP','NOTIFICATION_PANEL','COPY_PASTE')) AS violations
-         FROM students s
+              AND v.category IN ('APP_EXIT','SPLIT_SCREEN','FLOATING_PIP','NOTIFICATION_PANEL','COPY_PASTE')) AS violations,
+           NOT (EXISTS (SELECT 1 FROM violations v WHERE v.exam_id=$1 AND v.nisn=s.nisn AND v.server_received_at BETWEEN e.start_at AND e.end_at)
+             OR EXISTS (SELECT 1 FROM exam_presence p WHERE p.exam_id=$1 AND p.nisn=s.nisn AND p.last_seen BETWEEN e.start_at AND e.end_at)) AS no_contact,
+           (SELECT count(*) FROM violations v WHERE v.exam_id=$1 AND v.nisn=s.nisn AND v.category='CLOCK_UNVERIFIED') AS clock_unverified
+         FROM students s JOIN exams e ON e.id=$1
          LEFT JOIN submissions sub ON sub.exam_id=$1 AND sub.nisn=s.nisn
          WHERE (s.active AND ($2::text IS NULL OR s.class_name=$2))
             OR sub.nisn IS NOT NULL
@@ -144,6 +151,8 @@ async fn compute(st: &AppState, id: &str) -> Result<Vec<Row>, AppError> {
                     "BELUM_KUMPUL"
                 },
                 violation_count: s.violations,
+                no_contact_during_exam: s.no_contact,
+                clock_unverified_count: s.clock_unverified,
             }
         })
         .collect())
