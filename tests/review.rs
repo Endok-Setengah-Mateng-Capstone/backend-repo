@@ -138,11 +138,17 @@ async fn csv_export_prefixes_formula_cells(pool: PgPool) {
     }
     let (h, body) = raw_get(&app, &format!("/api/guru/exams/{ex}/review.csv"), &c).await;
     assert_eq!(h[header::CONTENT_TYPE], "text/csv; charset=utf-8");
+    assert_eq!(
+        h[header::CONTENT_DISPOSITION],
+        format!("attachment; filename=\"review-{ex}.csv\"")
+    );
     let s = String::from_utf8(body).unwrap();
+    assert!(s.starts_with('\u{FEFF}'));
+    assert!(s.contains("Waktu;NISN;Nama;Kelas"), "{s}");
     for cell in ["'=CMD()", "'+1", "'-1", "'@x", "'\tTab"] {
         assert!(s.contains(cell), "{cell} missing in {s}");
     }
-    assert!(!s.contains(",=CMD()"));
+    assert!(!s.contains(";=CMD()"));
     assert_eq!(backend::csv_export::safe_cell("ok"), "ok");
 }
 

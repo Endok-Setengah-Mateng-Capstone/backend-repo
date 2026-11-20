@@ -173,8 +173,90 @@ async fn resultsCsvGuardsFormula(pool: PgPool) {
     let (s, v) = get_json(&app, &format!("/api/guru/exams/{}/results.csv", f.exam), &c).await;
     assert_eq!(s, StatusCode::OK);
     let t = v.as_str().unwrap();
+    assert!(t.starts_with('\u{FEFF}'));
+    assert!(t.contains("NISN;Nama;Kelas"), "{t}");
     assert!(t.contains("'=cmd()"), "{t}");
-    assert!(!t.contains(",=cmd()") && !t.contains("\n=cmd()"));
+    assert!(!t.contains(";=cmd()") && !t.contains("\n=cmd()"));
+    let res = tower::ServiceExt::oneshot(
+        app.clone(),
+        axum::http::Request::get(format!("/api/guru/exams/{}/results.csv", f.exam))
+            .header(axum::http::header::COOKIE, &c)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        res.headers()[axum::http::header::CONTENT_DISPOSITION],
+        format!("attachment; filename=\"hasil-{}.csv\"", f.exam)
+    );
     let (s, _) = get_json(&app, &format!("/api/guru/exams/{}/results", f.exam), "").await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn oneThirdRoundsTo3333(pool: PgPool) {
+    let f = fixture(&pool, &[1.0, 1.0, 1.0], None).await;
+    student(&pool, "1", "Ani", "X").await;
+    answer(&pool, &f, "1", 0, &f.qs[0].1.to_string()).await;
+    let v = results(&pool, &f).await;
+    assert_eq!(v[0]["nilai"], 33.33);
+    assert_eq!(
+        (&v[0]["scorePoints"], &v[0]["maxPoints"]),
+        (&1.0.into(), &3.0.into())
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn pointsSumRoundedTo2Decimals(pool: PgPool) {
+    let f = fixture(&pool, &[0.1, 0.2], None).await;
+    student(&pool, "1", "Ani", "X").await;
+    for i in 0..2 {
+        answer(&pool, &f, "1", i, &f.qs[i].1.to_string()).await;
+    }
+    let v = results(&pool, &f).await;
+    assert_eq!(
+        (&v[0]["scorePoints"], &v[0]["maxPoints"]),
+        (&0.3.into(), &0.3.into())
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn rosterByClassNoDuplicatesForInactiveWithAnswers(pool: PgPool) {
+    let f = fixture(&pool, &[1.0, 1.0], Some("X")).await;
+    for (n, name, class) in [
+        ("1", "A", "X"),
+        ("2", "B", "Y"),
+        ("3", "C", "X"),
+        ("4", "D", "Y"),
+    ] {
+        student(&pool, n, name, class).await;
+    }
+    sqlx::query("UPDATE students SET active=false WHERE nisn IN ('3','4')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for n in ["3", "4"] {
+        answer(&pool, &f, n, 0, &f.qs[0].1.to_string()).await;
+        answer(&pool, &f, n, 1, &f.qs[1].1.to_string()).await;
+    }
+    submit(&pool, &f, "4").await;
+    let v = results(&pool, &f).await;
+    let nisns: Vec<_> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["nisn"].as_str().unwrap())
+        .collect();
+    assert_eq!(nisns, ["1", "3", "4"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn garbageSelectionIsWrong(pool: PgPool) {
+    let f = fixture(&pool, &[1.0, 1.0], None).await;
+    student(&pool, "1", "Ani", "X").await;
+    answer(&pool, &f, "1", 0, &format!("{},garbage", f.qs[0].1)).await;
+    answer(&pool, &f, "1", 1, "garbage").await;
+    let v = results(&pool, &f).await;
+    assert_eq!((&v[0]["correct"], &v[0]["nilai"]), (&0.into(), &0.0.into()));
 }

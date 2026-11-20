@@ -200,7 +200,7 @@ All query params optional. 200 `[ReviewRow]` (newest first). `onlyViolations=1` 
 `timeline` is ascending by time. 404 unknown student.
 
 ### GET /api/guru/exams/{id}/review.csv
-`Content-Type: text/csv; charset=utf-8`. Cells starting with `=`, `+`, `-`, `@`, tab or CR are prefixed with `'`.
+`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="review-<examId>.csv"`. Body starts with a UTF-8 BOM and uses `;` as delimiter (header and rows). Write failures are 500. Cells starting with `=`, `+`, `-`, `@`, tab or CR are prefixed with `'`.
 
 ## Live monitor (GB10, GB13), role GURU or ADMIN
 
@@ -223,10 +223,10 @@ Roster: active students eligible for the exam (`exams.class_name IS NULL` or equ
 ```json
 [{"nisn":"1234567890","name":"Ani Lestari","className":"XII IPA 1","correct":8,"total":10,"scorePoints":17.5,"maxPoints":20,"nilai":87.5,"submittedAtWib":"20/11/2026 09:10 WIB","status":"SUDAH_KUMPUL","violationCount":2,"noContactDuringExam":false,"clockUnverifiedCount":0}]
 ```
-`correct`/`total` are question counts. A question is correct only on an exact set match of selected options (empty = wrong; unanswered = wrong). `scorePoints` is the sum of `points` of correct questions, `maxPoints` the sum of all `points`, `nilai = scorePoints / maxPoints x 100` rounded to 2 decimals. `status` is `SUDAH_KUMPUL` or `BELUM_KUMPUL` (`submittedAtWib` null). `noContactDuringExam` and `clockUnverifiedCount` arrive with GB13.
+`correct`/`total` are question counts. A question is correct only on an exact set match of selected options (empty = wrong; unanswered = wrong; any unparsable option id makes the question wrong). `scorePoints` is the sum of `points` of correct questions, `maxPoints` the sum of all `points` (both rounded to 2 decimals), `nilai = scorePoints / maxPoints x 100` rounded to 2 decimals. `status` is `SUDAH_KUMPUL` or `BELUM_KUMPUL` (`submittedAtWib` null). `noContactDuringExam` and `clockUnverifiedCount` arrive with GB13.
 
 ### GET /api/guru/exams/{id}/results.csv
-`text/csv; charset=utf-8` with the same formula guard as review.csv. Columns: NISN, Nama, Kelas, Benar, Total, Poin, Poin Maks, Nilai, Dikumpulkan, Status, Pelanggaran. 404 for an unknown exam id. A exam with 0 questions gives `nilai` 0.
+`text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="hasil-<examId>.csv"`, UTF-8 BOM, `;` delimiter, same formula guard as review.csv. Columns: NISN, Nama, Kelas, Benar, Total, Poin, Poin Maks, Nilai, Dikumpulkan, Status, Pelanggaran. 404 for an unknown exam id. A exam with 0 questions gives `nilai` 0.
 
 ## Readiness (GB12), role GURU or ADMIN
 

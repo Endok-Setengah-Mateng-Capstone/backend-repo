@@ -1,9 +1,13 @@
 use super::{auth::RequireGuru, exams::parse_id};
-use crate::{csv_export::safe_cell, error::AppError, time::fmt_wib, AppState};
+use crate::{
+    csv_export::{csv_download, safe_cell},
+    error::AppError,
+    time::fmt_wib,
+    AppState,
+};
 use axum::{
     extract::{Path, Query, State},
-    http::header,
-    response::IntoResponse,
+    response::Response,
     routing::get,
     Json, Router,
 };
@@ -71,8 +75,13 @@ struct Filter {
     only_violations: Option<String>,
 }
 
-/// Rows for an exam (404 if it does not exist), optionally for one student, newest first.
-async fn fetch(st: &AppState, id: &str, nisn: Option<&str>) -> Result<Vec<Row>, AppError> {
+/// Rows for an exam (404 if it does not exist), optionally for one student; newest first unless `asc`.
+async fn fetch(
+    st: &AppState,
+    id: &str,
+    nisn: Option<&str>,
+    asc: bool,
+) -> Result<Vec<Row>, AppError> {
     let id = parse_id(id)?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM exams WHERE id = $1)")
         .bind(id)
@@ -81,13 +90,14 @@ async fn fetch(st: &AppState, id: &str, nisn: Option<&str>) -> Result<Vec<Row>, 
     if !exists {
         return Err(AppError::NotFound("Ujian tidak ditemukan".into()));
     }
-    let rows = sqlx::query_as::<_, Raw>(
+    let order = if asc { "ASC" } else { "DESC" };
+    let rows = sqlx::query_as::<_, Raw>(&format!(
         "SELECT v.id, v.started_at, v.nisn, COALESCE(s.name,'') AS name, COALESCE(s.class_name,'') AS class_name,
                 v.category, v.duration_ms, v.question_no
          FROM violations v LEFT JOIN students s ON s.nisn = v.nisn
          WHERE v.exam_id = $1 AND ($2::text IS NULL OR v.nisn = $2)
-         ORDER BY v.started_at DESC, v.id",
-    )
+         ORDER BY v.started_at {order}, v.id {order}"
+    ))
     .bind(id)
     .bind(nisn)
     .fetch_all(&st.pool)
@@ -102,7 +112,7 @@ async fn list(
     Query(f): Query<Filter>,
 ) -> Result<Json<Vec<Row>>, AppError> {
     let only = f.only_violations.as_deref() == Some("1");
-    let mut rows = fetch(&st, &id, f.nisn.as_deref().filter(|s| !s.is_empty())).await?;
+    let mut rows = fetch(&st, &id, f.nisn.as_deref().filter(|s| !s.is_empty()), false).await?;
     rows.retain(|r| {
         (!only || r.is_violation)
             && f.category
@@ -117,14 +127,13 @@ async fn student(
     State(st): State<AppState>,
     Path((id, nisn)): Path<(String, String)>,
 ) -> Result<Json<Value>, AppError> {
-    let mut rows = fetch(&st, &id, Some(&nisn)).await?;
+    let rows = fetch(&st, &id, Some(&nisn), true).await?;
     let (name, class_name): (String, String) =
         sqlx::query_as("SELECT name, class_name FROM students WHERE nisn = $1")
             .bind(&nisn)
             .fetch_optional(&st.pool)
             .await?
             .ok_or_else(|| AppError::NotFound("Siswa tidak ditemukan".into()))?;
-    rows.reverse();
     let mut counts = BTreeMap::<&str, u32>::new();
     for r in &rows {
         *counts.entry(r.category.as_str()).or_default() += 1;
@@ -138,36 +147,33 @@ async fn csv(
     _: RequireGuru,
     State(st): State<AppState>,
     Path(id): Path<String>,
-) -> Result<impl IntoResponse, AppError> {
-    let rows = fetch(&st, &id, None).await?;
-    let fail = || AppError::Unprocessable("Gagal membuat CSV".into());
-    let mut w = csv::Writer::from_writer(vec![]);
-    w.write_record([
-        "Waktu",
-        "NISN",
-        "Nama",
-        "Kelas",
-        "Kategori",
-        "Pelanggaran",
-        "Durasi (ms)",
-        "Soal",
-    ])
-    .map_err(|_| fail())?;
-    for r in rows {
-        w.write_record([
-            r.started_at_wib,
-            safe_cell(&r.nisn),
-            safe_cell(&r.name),
-            safe_cell(&r.class_name),
-            safe_cell(&r.category),
-            if r.is_violation { "Ya" } else { "Tidak" }.into(),
-            r.duration_ms.to_string(),
-            r.question_no.to_string(),
-        ])
-        .map_err(|_| fail())?;
-    }
-    let body = w.into_inner().map_err(|_| fail())?;
-    Ok(([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], body))
+) -> Result<Response, AppError> {
+    let rows = fetch(&st, &id, None, false).await?;
+    csv_download(
+        &format!("review-{}.csv", parse_id(&id)?),
+        &[
+            "Waktu",
+            "NISN",
+            "Nama",
+            "Kelas",
+            "Kategori",
+            "Pelanggaran",
+            "Durasi (ms)",
+            "Soal",
+        ],
+        rows.into_iter().map(|r| {
+            vec![
+                r.started_at_wib,
+                safe_cell(&r.nisn),
+                safe_cell(&r.name),
+                safe_cell(&r.class_name),
+                safe_cell(&r.category),
+                if r.is_violation { "Ya" } else { "Tidak" }.into(),
+                r.duration_ms.to_string(),
+                r.question_no.to_string(),
+            ]
+        }),
+    )
 }
 
 pub fn router() -> Router<AppState> {

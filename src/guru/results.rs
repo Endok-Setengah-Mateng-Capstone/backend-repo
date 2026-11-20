@@ -1,9 +1,13 @@
 use super::auth::RequireGuru;
-use crate::{csv_export::safe_cell, error::AppError, time::fmt_wib, AppState};
+use crate::{
+    csv_export::{csv_download, safe_cell},
+    error::AppError,
+    time::fmt_wib,
+    AppState,
+};
 use axum::{
     extract::{Path, State},
-    http::header,
-    response::{IntoResponse, Response},
+    response::Response,
     routing::get,
     Json, Router,
 };
@@ -81,7 +85,11 @@ async fn compute(st: &AppState, id: &str) -> Result<Vec<Row>, AppError> {
     for (n, q, sel) in rows {
         answers.insert(
             (n, q),
-            sel.split(',').filter_map(|s| s.parse().ok()).collect(),
+            // Any unparsable token makes the whole selection wrong (empty set never scores).
+            sel.split(',')
+                .map(|s| s.parse().ok())
+                .collect::<Option<_>>()
+                .unwrap_or_default(),
         );
     }
 
@@ -122,8 +130,8 @@ async fn compute(st: &AppState, id: &str) -> Result<Vec<Row>, AppError> {
                 class_name: s.class_name,
                 correct: ok,
                 total: questions.len(),
-                score_points: pts,
-                max_points,
+                score_points: round2(pts),
+                max_points: round2(max_points),
                 nilai: if max_points > 0.0 {
                     round2(pts / max_points * 100.0)
                 } else {
@@ -154,24 +162,23 @@ async fn csv(
     State(st): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Response, AppError> {
-    let mut w = csv::Writer::from_writer(vec![]);
-    let err = |e: &dyn std::fmt::Display| AppError::Internal(e.to_string());
-    w.write_record([
-        "NISN",
-        "Nama",
-        "Kelas",
-        "Benar",
-        "Total",
-        "Poin",
-        "Poin Maks",
-        "Nilai",
-        "Dikumpulkan",
-        "Status",
-        "Pelanggaran",
-    ])
-    .map_err(|e| err(&e))?;
-    for r in compute(&st, &id).await? {
-        w.write_record(
+    let rows = compute(&st, &id).await?;
+    csv_download(
+        &format!("hasil-{id}.csv"),
+        &[
+            "NISN",
+            "Nama",
+            "Kelas",
+            "Benar",
+            "Total",
+            "Poin",
+            "Poin Maks",
+            "Nilai",
+            "Dikumpulkan",
+            "Status",
+            "Pelanggaran",
+        ],
+        rows.into_iter().map(|r| {
             [
                 r.nisn,
                 r.name,
@@ -185,12 +192,10 @@ async fn csv(
                 r.status.into(),
                 r.violation_count.to_string(),
             ]
-            .map(|c| safe_cell(&c)),
-        )
-        .map_err(|e| err(&e))?;
-    }
-    let body = w.into_inner().map_err(|e| err(&e))?;
-    Ok(([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], body).into_response())
+            .map(|c| safe_cell(&c))
+            .into()
+        }),
+    )
 }
 
 pub fn router() -> Router<AppState> {
