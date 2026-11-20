@@ -8,3 +8,9 @@ Body `{"nisn": "...", "password": "..."}` -> 200 `{"sessionToken": "...", "nisn"
 
 ## GET /time
 Requires session. 200 `{"serverNowMs": <epoch ms>}`. 401 missing/expired/unknown token, 403 inactive student.
+
+## GET /exams
+Requires session. 200 `[{"examId": uuid, "title": "...", "version": int, "startAt": <epoch ms>, "endAt": <epoch ms>}]`: only `PUBLISHED` exams whose class is empty or equals the student's class, latest version. 401/403 as `/time`.
+
+## GET /exams/{id}/package
+Requires session. 200 the latest `Envelope` JSON verbatim (never contains the token or answer-key data). 404 if the exam is unknown, malformed id, unpublished, or not eligible for the student's class. Does not bind a device. 401/403 as `/time`.
