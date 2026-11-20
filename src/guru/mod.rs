@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod auth;
 pub mod exams;
 pub mod questions;
+pub mod readiness;
 pub mod students;
 
 use crate::{error::AppError, AppState};
@@ -39,5 +40,6 @@ pub fn router() -> Router<AppState> {
         .merge(accounts::router())
         .merge(students::router())
         .merge(questions::router())
+        .merge(readiness::router())
         .layer(middleware::from_fn(content_type_guard))
 }
