@@ -3,15 +3,20 @@ use super::{
     exams::parse_id,
     publish::{lock_exam, republish},
 };
-use crate::{error::AppError, AppState};
+use crate::{
+    csv_import::{parse_questions, read_file, MAX_CSV},
+    error::AppError,
+    AppState,
+};
 use axum::{
-    extract::{Multipart, Path, State},
+    extract::{DefaultBodyLimit, Multipart, Path, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, put},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde::Serialize;
+use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -76,16 +81,51 @@ struct Form {
     remove_image: bool,
 }
 
-fn parse_points(s: &str) -> Result<f64, AppError> {
+pub const BAD_POINTS: &str = "Bobot soal harus lebih dari 0 dan paling besar 100";
+
+/// Parses a weight: `2.5` or `2,5`, > 0, <= 100, at most 2 decimals.
+pub fn parse_points(s: &str) -> Option<f64> {
     let s = s.trim().replace(',', ".");
     let ok = !s.is_empty()
         && s.chars().all(|c| c.is_ascii_digit() || c == '.')
         && s.matches('.').count() <= 1
         && s.split('.').nth(1).map_or(0, str::len) <= 2;
-    match s.parse::<f64>() {
-        Ok(p) if ok && p > 0.0 && p <= 100.0 => Ok(p),
-        _ => unprocessable("Bobot soal harus lebih dari 0 dan paling besar 100"),
+    s.parse::<f64>()
+        .ok()
+        .filter(|p| ok && *p > 0.0 && *p <= 100.0)
+}
+
+/// Shared question rules (form + CSV). `keys` are 0-based option indexes.
+/// Returns the per-option correctness flags.
+pub fn validate(
+    text: &str,
+    qtype: &str,
+    options: &[String],
+    keys: &[usize],
+) -> Result<Vec<bool>, &'static str> {
+    if text.is_empty() {
+        return Err("Teks soal wajib diisi");
     }
+    if qtype != "SINGLE" && qtype != "MULTI" {
+        return Err("Tipe soal harus SINGLE atau MULTI");
+    }
+    if !(2..=6).contains(&options.len()) || options.iter().any(String::is_empty) {
+        return Err("Soal harus punya 2 sampai 6 opsi yang terisi");
+    }
+    let mut correct = vec![false; options.len()];
+    for &i in keys {
+        *correct
+            .get_mut(i)
+            .ok_or("Kunci jawaban merujuk opsi yang tidak ada")? = true;
+    }
+    let n = correct.iter().filter(|c| **c).count();
+    if qtype == "SINGLE" && n != 1 {
+        return Err("Soal pilihan tunggal harus punya tepat satu kunci");
+    }
+    if n == 0 {
+        return Err("Soal pilihan ganda harus punya minimal satu kunci");
+    }
+    Ok(correct)
 }
 
 async fn parse_form(mut mp: Multipart) -> Result<Form, AppError> {
@@ -112,35 +152,19 @@ async fn parse_form(mut mp: Multipart) -> Result<Form, AppError> {
         match name.as_str() {
             "text" => text = v.trim().to_owned(),
             "qtype" => qtype = v,
-            "points" if !v.trim().is_empty() => points = Some(parse_points(&v)?),
+            "points" if !v.trim().is_empty() => {
+                points = Some(
+                    parse_points(&v).ok_or_else(|| AppError::Unprocessable(BAD_POINTS.into()))?,
+                )
+            }
             "option_text" => options.push(v.trim().to_owned()),
             "correct" => idx.push(v.trim().parse::<usize>().map_err(|_| bad())?),
             "remove_image" => remove_image = v.trim() == "1",
             _ => {}
         }
     }
-    if text.is_empty() {
-        return unprocessable("Teks soal wajib diisi");
-    }
-    if qtype != "SINGLE" && qtype != "MULTI" {
-        return unprocessable("Tipe soal harus SINGLE atau MULTI");
-    }
-    if !(2..=6).contains(&options.len()) || options.iter().any(String::is_empty) {
-        return unprocessable("Soal harus punya 2 sampai 6 opsi yang terisi");
-    }
-    let mut correct = vec![false; options.len()];
-    for i in idx {
-        *correct.get_mut(i).ok_or_else(|| {
-            AppError::Unprocessable("Kunci jawaban merujuk opsi yang tidak ada".into())
-        })? = true;
-    }
-    let n = correct.iter().filter(|c| **c).count();
-    if qtype == "SINGLE" && n != 1 {
-        return unprocessable("Soal pilihan tunggal harus punya tepat satu kunci");
-    }
-    if n == 0 {
-        return unprocessable("Soal pilihan ganda harus punya minimal satu kunci");
-    }
+    let correct =
+        validate(&text, &qtype, &options, &idx).map_err(|m| AppError::Unprocessable(m.into()))?;
     Ok(Form {
         text,
         qtype,
@@ -285,8 +309,21 @@ async fn create(
     let f = parse_form(mp).await?;
     let mut tx = st.pool.begin().await?;
     let published = lock(&mut tx, exam).await?;
+    let q = insert(&mut tx, exam, &f).await?;
+    finish(&mut tx, exam, published).await?;
+    tx.commit().await?;
+    let dto = load(&st.pool, None, Some(q))
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(q_not_found)?;
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+/// Appends a question (next `no`) with its options inside the caller's transaction.
+async fn insert(tx: &mut PgConnection, exam: Uuid, f: &Form) -> Result<Uuid, AppError> {
     let q = Uuid::new_v4();
-    let (img, mime) = image_args(&f);
+    let (img, mime) = image_args(f);
     sqlx::query(
         "INSERT INTO questions (id, exam_id, no, text, qtype, points, image, image_mime) VALUES \
          ($1,$2,(SELECT COALESCE(MAX(no),0)+1 FROM questions WHERE exam_id=$2),$3,$4,\
@@ -301,15 +338,45 @@ async fn create(
     .bind(mime)
     .execute(&mut *tx)
     .await?;
-    put_options(&mut tx, q, &f).await?;
+    put_options(tx, q, f).await?;
+    Ok(q)
+}
+
+async fn import(
+    _: RequireGuru,
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    mp: Multipart,
+) -> Result<Response, AppError> {
+    let exam = parse_id(&id)?;
+    let data = read_file(mp).await?;
+    let rows = match parse_questions(&data) {
+        Ok(r) => r,
+        Err(errors) => {
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "errors": errors })),
+            )
+                .into_response())
+        }
+    };
+    let mut tx = st.pool.begin().await?;
+    let published = lock(&mut tx, exam).await?;
+    for r in &rows {
+        let f = Form {
+            text: r.text.clone(),
+            qtype: r.qtype.into(),
+            points: r.points,
+            options: r.options.clone(),
+            correct: r.correct.clone(),
+            image: None,
+            remove_image: false,
+        };
+        insert(&mut tx, exam, &f).await?;
+    }
     finish(&mut tx, exam, published).await?;
     tx.commit().await?;
-    let dto = load(&st.pool, None, Some(q))
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(q_not_found)?;
-    Ok((StatusCode::CREATED, Json(dto)))
+    Ok(Json(json!({ "imported": rows.len() })).into_response())
 }
 
 async fn update(
@@ -414,6 +481,11 @@ async fn image(
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/guru/exams/:id/questions", get(list).post(create))
+        // body cap above 1 MB so the handler can answer 422 "Berkas terlalu besar" itself
+        .route(
+            "/api/guru/exams/:id/questions/import",
+            post(import).layer(DefaultBodyLimit::max(MAX_CSV * 4)),
+        )
         .route("/api/guru/questions/:id", put(update).delete(delete))
         .route("/api/guru/questions/:id/image", get(image))
 }

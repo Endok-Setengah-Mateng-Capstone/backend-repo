@@ -155,7 +155,9 @@ multipart, field `file` (CSV). Header `soal,tipe,opsi_a,opsi_b,opsi_c,opsi_d,ops
 - `poin` is optional: the column may be absent, or a cell blank, meaning 1. Accepts `2,5` or `2.5`; same range as the `points` field.
 - Questions are appended after existing numbers; atomic.
 - 200 `{"imported":10}`
-- 422 `{"errors":[{"line":4,"message":"Kunci E tidak ada pada pilihan"},{"line":6,"message":"Tipe PG hanya boleh satu kunci"}]}`
+- Options must be filled contiguously from `opsi_a`; 2-5 options. Same single/multi key rules and messages as the form route (e.g. `Soal pilihan tunggal harus punya tepat satu kunci`).
+- 404 `Ujian tidak ditemukan`; On a PUBLISHED exam the import re-publishes in the same transaction (version +1); an invalid result is 422 and nothing is stored. Missing/oversized file: 422 `{"error":"Berkas CSV wajib diisi"}` / `{"error":"Berkas terlalu besar"}` (1 MB).
+- 422 `{"errors":[{"line":4,"message":"Kunci E tidak ada pada pilihan"},{"line":6,"message":"Soal pilihan tunggal harus punya tepat satu kunci"}]}`; other row messages: `Tipe harus PG atau PGK`, `Opsi harus terisi berurutan mulai dari opsi_a`, `Bobot soal harus lebih dari 0 dan paling besar 100`, `Jumlah kolom harus 8` (or 9 with `poin`), header `Header harus: soal,tipe,opsi_a,opsi_b,opsi_c,opsi_d,opsi_e,kunci[,poin]`.
 
 ## Publish (GB8), role GURU or ADMIN
 

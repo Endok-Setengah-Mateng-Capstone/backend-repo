@@ -1,5 +1,10 @@
 use super::auth::{hash_password, RequireAdmin};
-use crate::{csv_import::parse_students, error::AppError, extract::JsonBody, AppState};
+use crate::{
+    csv_import::{parse_students, read_file, MAX_CSV},
+    error::AppError,
+    extract::JsonBody,
+    AppState,
+};
 use axum::{
     extract::{DefaultBodyLimit, Multipart, Path, State},
     http::StatusCode,
@@ -10,8 +15,6 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::FromRow;
-
-const MAX_CSV: usize = 1024 * 1024;
 
 #[derive(Serialize, FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -40,28 +43,9 @@ async fn list(_: RequireAdmin, State(st): State<AppState>) -> Result<Json<Vec<St
 async fn import(
     _: RequireAdmin,
     State(st): State<AppState>,
-    mut mp: Multipart,
+    mp: Multipart,
 ) -> Result<Response, AppError> {
-    let bad = || AppError::Unprocessable("Berkas CSV wajib diisi".into());
-    // multipart read errors are body-limit hits (413) or malformed bodies
-    let read_err = |e: axum::extract::multipart::MultipartError| {
-        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            AppError::Unprocessable("Berkas terlalu besar".into())
-        } else {
-            bad()
-        }
-    };
-    let mut data = None;
-    while let Some(field) = mp.next_field().await.map_err(read_err)? {
-        if field.name() == Some("file") {
-            data = Some(field.bytes().await.map_err(read_err)?);
-            break;
-        }
-    }
-    let data = data.ok_or_else(bad)?;
-    if data.len() > MAX_CSV {
-        return Err(AppError::Unprocessable("Berkas terlalu besar".into()));
-    }
+    let data = read_file(mp).await?;
     let rows = match parse_students(&data) {
         Ok(r) => r,
         Err(errors) => {
