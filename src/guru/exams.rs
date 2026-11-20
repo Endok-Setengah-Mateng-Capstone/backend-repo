@@ -201,7 +201,7 @@ async fn update(
     .execute(&mut *tx)
     .await?;
     if status == "PUBLISHED" {
-        republish(&mut tx, id, false).await?;
+        republish(&mut tx, id, None).await?;
     }
     tx.commit().await?;
     Ok(Json(fetch(&st, id).await?))

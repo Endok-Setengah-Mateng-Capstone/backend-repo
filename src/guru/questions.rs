@@ -231,7 +231,7 @@ async fn lock(tx: &mut PgConnection, exam: Uuid) -> Result<bool, AppError> {
 /// Re-publishes inside the edit's transaction; an invalid result rolls the edit back (422).
 async fn finish(tx: &mut PgConnection, exam: Uuid, published: bool) -> Result<(), AppError> {
     if published {
-        republish(tx, exam, false).await?;
+        republish(tx, exam, None).await?;
     }
     Ok(())
 }

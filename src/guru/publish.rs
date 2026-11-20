@@ -8,6 +8,7 @@ use crate::{
     AppState,
 };
 use axum::{
+    body::Bytes,
     extract::{Path, State},
     routing::post,
     Json, Router,
@@ -15,6 +16,7 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::{DateTime, Utc};
 use rand::RngExt;
+use serde::Deserialize;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -22,7 +24,7 @@ const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 pub fn generate_token() -> String {
     let mut rng = rand::rng();
-    (0..8)
+    (0..12)
         .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
         .collect()
 }
@@ -55,11 +57,11 @@ pub(super) async fn lock_exam(tx: &mut PgConnection, id: Uuid) -> Result<Option<
 
 /// Validates, seals and stores package `version + 1`, then marks the exam PUBLISHED.
 /// The caller must hold the exam row lock (`lock_exam`) inside the same transaction.
-/// `new_token` forces a fresh token; otherwise the existing one is kept.
+/// `new_token` forces that token; otherwise the existing one is kept (generated if none).
 pub(super) async fn republish(
     tx: &mut PgConnection,
     id: Uuid,
-    new_token: bool,
+    new_token: Option<String>,
 ) -> Result<i32, AppError> {
     let (title, start, end, token, version, sq, so): ExamMeta = sqlx::query_as(
         "SELECT title, start_at, end_at, token, version, shuffle_questions, shuffle_options \
@@ -113,10 +115,7 @@ pub(super) async fn republish(
     if end <= start {
         return invalid("Waktu selesai harus setelah waktu mulai".into());
     }
-    let token = match token {
-        Some(t) if !new_token => t,
-        _ => generate_token(),
-    };
+    let token = new_token.or(token).unwrap_or_else(generate_token);
     let env = seal(
         &ExamContent {
             questions,
@@ -149,13 +148,41 @@ pub(super) async fn republish(
 
 /// Publishes (or re-publishes) the exam and returns the new version.
 pub async fn publish(pool: &PgPool, id: Uuid) -> Result<i32, AppError> {
-    run(pool, id, false, false).await
+    run(pool, id, None, false).await
+}
+
+#[derive(Deserialize, Default)]
+struct TokenReq {
+    token: Option<String>,
+}
+
+/// Optional JSON body `{"token": "..."}`; empty body or blank token means "none".
+/// Custom tokens: 6-32 printable ASCII characters without spaces, case-sensitive.
+fn parse_token(body: &Bytes) -> Result<Option<String>, AppError> {
+    let bad = || AppError::Unprocessable("Token harus 6 sampai 32 karakter tanpa spasi".into());
+    let req: TokenReq = if body.is_empty() {
+        Default::default()
+    } else {
+        serde_json::from_slice(body).map_err(|_| bad())?
+    };
+    let Some(t) = req
+        .token
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+    else {
+        return Ok(None);
+    };
+    if (6..=32).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_graphic()) {
+        Ok(Some(t))
+    } else {
+        Err(bad())
+    }
 }
 
 async fn run(
     pool: &PgPool,
     id: Uuid,
-    new_token: bool,
+    new_token: Option<String>,
     only_published: bool,
 ) -> Result<i32, AppError> {
     let mut tx = pool.begin().await?;
@@ -175,9 +202,10 @@ async fn publish_route(
     _: RequireGuru,
     State(st): State<AppState>,
     Path(id): Path<String>,
+    body: Bytes,
 ) -> Result<Json<super::exams::ExamDto>, AppError> {
     let id = parse_id(&id)?;
-    publish(&st.pool, id).await?;
+    run(&st.pool, id, parse_token(&body)?, false).await?;
     Ok(Json(fetch(&st, id).await?))
 }
 
@@ -185,9 +213,11 @@ async fn regenerate(
     _: RequireGuru,
     State(st): State<AppState>,
     Path(id): Path<String>,
+    body: Bytes,
 ) -> Result<Json<super::exams::ExamDto>, AppError> {
     let id = parse_id(&id)?;
-    run(&st.pool, id, true, true).await?;
+    let token = parse_token(&body)?.unwrap_or_else(generate_token);
+    run(&st.pool, id, Some(token), true).await?;
     Ok(Json(fetch(&st, id).await?))
 }
 

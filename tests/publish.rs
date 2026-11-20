@@ -116,7 +116,7 @@ async fn publishStoresEnvelopeThatOpensWithToken(pool: PgPool) {
         (Some("PUBLISHED"), Some(1))
     );
     let token = v["token"].as_str().unwrap();
-    assert_eq!(token.len(), 8);
+    assert_eq!(token.len(), 12);
     let env = package(&pool, &e, 1).await;
     // 2026-11-20 07:30 WIB = 00:30 UTC
     assert_eq!(env.start_at, 1_795_134_600_000);
@@ -236,7 +236,7 @@ async fn envelopeContainsNoCorrectFlags(pool: PgPool) {
 fn tokenAlphabetExcludesAmbiguousChars() {
     for _ in 0..1000 {
         let t = generate_token();
-        assert_eq!(t.len(), 8);
+        assert_eq!(t.len(), 12);
         assert!(!t.chars().any(|c| "0O1IL".contains(c)), "{t}");
         assert!(t
             .chars()
@@ -315,4 +315,70 @@ async fn versionAlwaysMatchesLatestPackage(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!((v, m), (5, 5));
+}
+
+async fn act_with(
+    app: &axum::Router,
+    c: &str,
+    e: &str,
+    what: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    send_json(
+        app,
+        Method::POST,
+        &format!("/api/guru/exams/{e}/{what}"),
+        c,
+        body,
+    )
+    .await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn customTokenAcceptedAndOpensEnvelope(pool: PgPool) {
+    let (app, c, e) = setup(&pool).await;
+    add_q(&app, &c, &e, &[]).await;
+    let (s, v) = act_with(&app, &c, &e, "publish", json!({"token": "  ujian-MAN3  "})).await;
+    assert_eq!(
+        (s, v["token"].as_str()),
+        (StatusCode::OK, Some("ujian-MAN3"))
+    );
+    assert!(open(&package(&pool, &e, 1).await, "ujian-MAN3").is_ok());
+    let (s, v) = act_with(
+        &app,
+        &c,
+        &e,
+        "regenerate-token",
+        json!({"token": "Rahasia99"}),
+    )
+    .await;
+    assert_eq!(
+        (s, v["token"].as_str(), v["version"].as_i64()),
+        (StatusCode::OK, Some("Rahasia99"), Some(2))
+    );
+    let env = package(&pool, &e, 2).await;
+    assert!(open(&env, "Rahasia99").is_ok());
+    assert!(open(&env, "rahasia99").is_err());
+    let (_, v) = act_with(&app, &c, &e, "regenerate-token", json!({"token": "  "})).await;
+    assert_eq!(v["token"].as_str().unwrap().len(), 12);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn customTokenOutOfRangeRejected422(pool: PgPool) {
+    let (app, c, e) = setup(&pool).await;
+    add_q(&app, &c, &e, &[]).await;
+    let long = "A".repeat(33);
+    for t in [
+        "abc12",
+        "has space1",
+        long.as_str(),
+        "tab\there1",
+        "kunci\u{e9}123",
+    ] {
+        let (s, v) = act_with(&app, &c, &e, "publish", json!({ "token": t })).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{t}");
+        assert_eq!(v["error"], "Token harus 6 sampai 32 karakter tanpa spasi");
+    }
+    let (_, v) = get_json(&app, &format!("/api/guru/exams/{e}"), &c).await;
+    assert_eq!(v["status"], "DRAFT");
 }

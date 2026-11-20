@@ -164,11 +164,11 @@ multipart, field `file` (CSV). Header `soal,tipe,opsi_a,opsi_b,opsi_c,opsi_d,ops
 All three return 200 `ExamDto` (published ones carry `token` and the new `version`).
 
 ### POST /api/guru/exams/{id}/publish
-Builds and encrypts the package, sets `status:"PUBLISHED"`, `version` + 1, generates a token if missing (an existing token is kept). Publishing an already PUBLISHED exam re-publishes (`version` + 1). Invariant: `version` always equals the latest package version. 422 with exactly one of:
+Builds and encrypts the package, sets `status:"PUBLISHED"`, `version` + 1, generates a 12-character token if missing (an existing token is kept). Optional body `{"token":"..."}` (the client still sends `{}` when it has no token): the guru-chosen token replaces any existing one. Token rules: trimmed, 6-32 printable ASCII characters without spaces, case-sensitive; blank or absent means keep/generate; otherwise 422 `{"error":"Token harus 6 sampai 32 karakter tanpa spasi"}`. Publishing an already PUBLISHED exam re-publishes (`version` + 1). Invariant: `version` always equals the latest package version. 422 with exactly one of:
 `{"error":"Ujian belum punya soal"}`, `{"error":"Soal no 3 belum punya kunci jawaban yang valid"}`, `{"error":"Waktu selesai harus setelah waktu mulai"}`. 404.
 
 ### POST /api/guru/exams/{id}/regenerate-token
-New token, `version` + 1; the old token no longer decrypts the new package. 409 `{"error":"Ujian belum diterbitkan"}` if the exam is not published; 404.
+New token (generated 12 characters, or the optional body `{"token":"..."}` with the same rules and 422 as publish), `version` + 1; the old token no longer decrypts the new package. 409 `{"error":"Ujian belum diterbitkan"}` if the exam is not published; 404.
 
 ### POST /api/guru/exams/{id}/unpublish
 Back to `DRAFT`, token kept, `version` unchanged; phones see the exam disappear from `GET /exams`. 404.
