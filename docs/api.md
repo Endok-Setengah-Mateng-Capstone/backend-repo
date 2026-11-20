@@ -14,3 +14,7 @@ Requires session. 200 `[{"examId": uuid, "title": "...", "version": int, "startA
 
 ## GET /exams/{id}/package
 Requires session. 200 the latest `Envelope` JSON verbatim (never contains the token or answer-key data). 404 if the exam is unknown, malformed id, unpublished, or not eligible for the student's class. Does not bind a device. 401/403 as `/time`.
+## POST /sync
+Requires session. Body `{"items": [{"id": "<uuid>", "kind": "ANSWER", "payloadJson": "<json string>"}]}` -> 200 `{"acceptedIds": ["<uuid>", ...]}`.
+Every item id is returned once processed, replayed (duplicate) or quarantined (stored in `rejected_items`), so a client queue never stalls. The NISN always comes from the session.
+`ANSWER` payload `{"examId", "questionId", "selected": ["<optionUuid>"], "answeredAt": <epoch ms>}`: exam must be published and eligible for the student, the question must belong to the exam, and every selected id must be an option of it. Last write wins on `answeredAt`; `answeredAt` later than exam end + 2 minutes is stored with `late=true`. Unknown `kind` or invalid payload is quarantined. 401/403 as for other routes; 422 malformed body. (`VIOLATION`/`SUBMIT` and batch limits come in Task 4.)

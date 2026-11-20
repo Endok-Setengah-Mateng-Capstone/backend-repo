@@ -1,0 +1,173 @@
+use super::auth::RequireStudent;
+use crate::{error::AppError, extract::JsonBody, AppState};
+use axum::{extract::State, routing::post, Json, Router};
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::{PgConnection, Postgres, Transaction};
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncItem {
+    id: Uuid,
+    kind: String,
+    payload_json: String,
+}
+
+#[derive(Deserialize)]
+struct SyncReq {
+    items: Vec<SyncItem>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncRes {
+    accepted_ids: Vec<Uuid>,
+}
+
+pub enum ItemOutcome {
+    Applied,
+    Duplicate,
+    Quarantined(String),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnswerPayload {
+    exam_id: Uuid,
+    question_id: Uuid,
+    selected: Vec<Uuid>,
+    answered_at: i64,
+}
+
+fn quarantine(reason: &str) -> Result<ItemOutcome, AppError> {
+    Ok(ItemOutcome::Quarantined(reason.into()))
+}
+
+async fn answer(
+    tx: &mut PgConnection,
+    nisn: &str,
+    class_name: &str,
+    payload: &str,
+) -> Result<ItemOutcome, AppError> {
+    let Ok(mut p) = serde_json::from_str::<AnswerPayload>(payload) else {
+        return quarantine("invalid payload");
+    };
+    let Some(answered_at) = DateTime::from_timestamp_millis(p.answered_at) else {
+        return quarantine("invalid answeredAt");
+    };
+    let exam: Option<(DateTime<Utc>,)> = sqlx::query_as(
+        "SELECT end_at FROM exams WHERE id = $1 AND status = 'PUBLISHED' \
+         AND (class_name IS NULL OR class_name = $2)",
+    )
+    .bind(p.exam_id)
+    .bind(class_name)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((end_at,)) = exam else {
+        return quarantine("exam not eligible");
+    };
+    let belongs: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM questions WHERE id = $1 AND exam_id = $2)",
+    )
+    .bind(p.question_id)
+    .bind(p.exam_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !belongs {
+        return quarantine("question not in exam");
+    }
+    p.selected.sort();
+    p.selected.dedup();
+    let known: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM options WHERE question_id = $1 AND id = ANY($2)")
+            .bind(p.question_id)
+            .bind(&p.selected)
+            .fetch_one(&mut *tx)
+            .await?;
+    if known != p.selected.len() as i64 {
+        return quarantine("unknown option");
+    }
+    let selected = p
+        .selected
+        .iter()
+        .map(Uuid::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    // Last write wins: an older answeredAt never overwrites a newer stored one.
+    sqlx::query(
+        "INSERT INTO answers (exam_id, nisn, question_id, selected, answered_at, late) \
+         VALUES ($1,$2,$3,$4,$5,$6) \
+         ON CONFLICT (exam_id, nisn, question_id) DO UPDATE \
+         SET selected = EXCLUDED.selected, answered_at = EXCLUDED.answered_at, late = EXCLUDED.late \
+         WHERE answers.answered_at <= EXCLUDED.answered_at",
+    )
+    .bind(p.exam_id)
+    .bind(nisn)
+    .bind(p.question_id)
+    .bind(selected)
+    .bind(answered_at)
+    .bind(answered_at > end_at + Duration::minutes(2))
+    .execute(&mut *tx)
+    .await?;
+    Ok(ItemOutcome::Applied)
+}
+
+/// Records the item id (dedupe) then applies its effect. The caller owns the transaction
+/// and must roll back on `Quarantined`.
+async fn ingest(
+    tx: &mut Transaction<'_, Postgres>,
+    st: &RequireStudent,
+    item: &SyncItem,
+) -> Result<ItemOutcome, AppError> {
+    let fresh = sqlx::query(
+        "INSERT INTO processed_items (id, nisn, kind) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+    )
+    .bind(item.id)
+    .bind(&st.nisn)
+    .bind(&item.kind)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if fresh == 0 {
+        return Ok(ItemOutcome::Duplicate);
+    }
+    match item.kind.as_str() {
+        "ANSWER" => answer(tx, &st.nisn, &st.class_name, &item.payload_json).await,
+        _ => quarantine("unknown kind"),
+    }
+}
+
+async fn sync(
+    State(app): State<AppState>,
+    st: RequireStudent,
+    JsonBody(req): JsonBody<SyncReq>,
+) -> Result<Json<SyncRes>, AppError> {
+    let mut accepted_ids = Vec::with_capacity(req.items.len());
+    for item in &req.items {
+        // One transaction per item: a failing item cannot roll back the rest of the batch.
+        let mut tx = app.pool.begin().await?;
+        match ingest(&mut tx, &st, item).await? {
+            ItemOutcome::Applied | ItemOutcome::Duplicate => tx.commit().await?,
+            ItemOutcome::Quarantined(reason) => {
+                tx.rollback().await?;
+                sqlx::query(
+                    "INSERT INTO rejected_items (id, nisn, reason, payload) VALUES ($1,$2,$3,$4) \
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(item.id)
+                .bind(&st.nisn)
+                .bind(reason)
+                .bind(&item.payload_json)
+                .execute(&app.pool)
+                .await?;
+            }
+        }
+        accepted_ids.push(item.id);
+    }
+    Ok(Json(SyncRes { accepted_ids }))
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new().route("/sync", post(sync))
+}
