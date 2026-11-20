@@ -155,3 +155,18 @@ async fn clockUnverifiedCountShownInResults(pool: PgPool) {
     assert_eq!(r[0]["violationCount"], 1);
     assert_eq!(r[0]["noContactDuringExam"], false);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn presenceSpanningEndStillCountsAsContact(pool: PgPool) {
+    let app = common::app(pool.clone()).await;
+    let c = common::login_as(&app, &pool, "GURU").await;
+    let ex = exam(&pool, -2, -1).await; // ended an hour ago
+    student(&pool, "1", "Ani").await;
+    // online during the exam (first_seen in window), last heartbeat/sync after end
+    sqlx::query("INSERT INTO exam_presence (exam_id,nisn,first_seen,last_seen) VALUES ($1,'1',now()-interval '90 minutes',now())")
+        .bind(ex).execute(&pool).await.unwrap();
+    let b = get(&app, &c, format!("/api/guru/exams/{ex}/live")).await;
+    assert_ne!(b["rows"][0]["contact"], "TIDAK_PERNAH");
+    let r = get(&app, &c, format!("/api/guru/exams/{ex}/results")).await;
+    assert_eq!(r[0]["noContactDuringExam"], false);
+}

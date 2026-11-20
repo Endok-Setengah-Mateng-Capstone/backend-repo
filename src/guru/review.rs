@@ -181,11 +181,12 @@ async fn csv(
     )
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Serialize)]
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ContactState {
     Terhubung,
     Terputus,
+    #[default]
     TidakPernah,
 }
 
@@ -222,7 +223,7 @@ struct LiveRow {
     #[sqlx(skip)]
     last_seen_wib: Option<String>,
     #[sqlx(skip)]
-    contact: Option<ContactState>,
+    contact: ContactState,
 }
 
 async fn live(
@@ -251,10 +252,11 @@ async fn live(
                  ORDER BY v.started_at DESC, v.server_received_at DESC LIMIT 1) AS last_category,
                 GREATEST((SELECT max(v.server_received_at) FROM violations v WHERE v.exam_id = $1 AND v.nisn = s.nisn),
                          (SELECT p.last_seen FROM exam_presence p WHERE p.exam_id = $1 AND p.nisn = s.nisn)) AS last_seen,
+                -- ponytail: presence is one row per student, so overlap with the window counts; seen only before start and after end also counts, per-heartbeat log if that matters
                 (EXISTS (SELECT 1 FROM violations v WHERE v.exam_id = $1 AND v.nisn = s.nisn
                            AND v.server_received_at BETWEEN e.start_at AND e.end_at)
                  OR EXISTS (SELECT 1 FROM exam_presence p WHERE p.exam_id = $1 AND p.nisn = s.nisn
-                           AND p.last_seen BETWEEN e.start_at AND e.end_at)) AS in_window
+                           AND p.first_seen <= e.end_at AND p.last_seen >= e.start_at)) AS in_window
          FROM roster r JOIN students s ON s.nisn = r.nisn JOIN exams e ON e.id = $1",
     )
     .bind(id)
@@ -263,11 +265,11 @@ async fn live(
     .await?;
     for r in &mut rows {
         r.last_seen_wib = r.last_seen.map(fmt_wib);
-        r.contact = Some(contact_state(r.last_seen, r.in_window, now));
+        r.contact = contact_state(r.last_seen, r.in_window, now);
     }
     // Needs-attention first (never/disconnected), then most violations, then name.
     rows.sort_by(|a, b| {
-        let connected = |r: &LiveRow| r.contact == Some(ContactState::Terhubung);
+        let connected = |r: &LiveRow| r.contact == ContactState::Terhubung;
         (connected(a), -a.violation_count, &a.name, &a.nisn).cmp(&(
             connected(b),
             -b.violation_count,

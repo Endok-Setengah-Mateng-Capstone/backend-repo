@@ -1,3 +1,4 @@
+#![allow(non_snake_case)]
 mod common;
 use axum::http::StatusCode;
 use sqlx::PgPool;
@@ -43,7 +44,7 @@ async fn live(app: &axum::Router, c: &str, ex: Uuid) -> serde_json::Value {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn feed_sorts_by_violation_count_desc(pool: PgPool) {
+async fn feedSortsByViolationCountDesc(pool: PgPool) {
     let app = common::app(pool.clone()).await;
     let c = common::login_as(&app, &pool, "GURU").await;
     let ex = exam(&pool).await;
@@ -66,7 +67,7 @@ async fn feed_sorts_by_violation_count_desc(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn feed_excludes_info_from_count(pool: PgPool) {
+async fn feedExcludesInfoFromCount(pool: PgPool) {
     let app = common::app(pool.clone()).await;
     let c = common::login_as(&app, &pool, "GURU").await;
     let ex = exam(&pool).await;
@@ -80,7 +81,7 @@ async fn feed_excludes_info_from_count(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn student_with_no_events_still_listed_if_has_answers(pool: PgPool) {
+async fn studentWithNoEventsStillListedIfHasAnswers(pool: PgPool) {
     let app = common::app(pool.clone()).await;
     let c = common::login_as(&app, &pool, "GURU").await;
     let ex = exam(&pool).await;
@@ -96,7 +97,7 @@ async fn student_with_no_events_still_listed_if_has_answers(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn roster_includes_presence_and_readiness_only(pool: PgPool) {
+async fn rosterIncludesPresenceAndReadinessOnly(pool: PgPool) {
     let app = common::app(pool.clone()).await;
     let c = common::login_as(&app, &pool, "GURU").await;
     let ex = exam(&pool).await;
@@ -122,7 +123,7 @@ async fn roster_includes_presence_and_readiness_only(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn guru_only_401_without_session(pool: PgPool) {
+async fn guruOnly401WithoutSession(pool: PgPool) {
     let app = common::app(pool.clone()).await;
     let p = format!("/api/guru/exams/{}/live", Uuid::new_v4());
     assert_eq!(

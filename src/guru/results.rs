@@ -1,4 +1,4 @@
-use super::auth::RequireGuru;
+use super::{auth::RequireGuru, review::VIOLATIONS};
 use crate::{
     csv_export::{csv_download, safe_cell},
     error::AppError,
@@ -101,9 +101,10 @@ async fn compute(st: &AppState, id: &str) -> Result<Vec<Row>, AppError> {
     let students: Vec<Student> = sqlx::query_as(
         "SELECT s.nisn, s.name, s.class_name, sub.submitted_at,
            (SELECT count(*) FROM violations v WHERE v.exam_id=$1 AND v.nisn=s.nisn
-              AND v.category IN ('APP_EXIT','SPLIT_SCREEN','FLOATING_PIP','NOTIFICATION_PANEL','COPY_PASTE')) AS violations,
+              AND v.category = ANY($3)) AS violations,
+           -- ponytail: overlap of the single presence row with the window; seen only before start and after end also counts
            NOT (EXISTS (SELECT 1 FROM violations v WHERE v.exam_id=$1 AND v.nisn=s.nisn AND v.server_received_at BETWEEN e.start_at AND e.end_at)
-             OR EXISTS (SELECT 1 FROM exam_presence p WHERE p.exam_id=$1 AND p.nisn=s.nisn AND p.last_seen BETWEEN e.start_at AND e.end_at)) AS no_contact,
+             OR EXISTS (SELECT 1 FROM exam_presence p WHERE p.exam_id=$1 AND p.nisn=s.nisn AND p.first_seen<=e.end_at AND p.last_seen>=e.start_at)) AS no_contact,
            (SELECT count(*) FROM violations v WHERE v.exam_id=$1 AND v.nisn=s.nisn AND v.category='CLOCK_UNVERIFIED') AS clock_unverified
          FROM students s JOIN exams e ON e.id=$1
          LEFT JOIN submissions sub ON sub.exam_id=$1 AND sub.nisn=s.nisn
@@ -114,6 +115,7 @@ async fn compute(st: &AppState, id: &str) -> Result<Vec<Row>, AppError> {
     )
     .bind(id)
     .bind(class)
+    .bind(&VIOLATIONS[..])
     .fetch_all(&st.pool)
     .await?;
 
