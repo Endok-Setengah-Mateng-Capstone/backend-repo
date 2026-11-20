@@ -100,7 +100,7 @@ Blank `className` is stored as NULL. 201 `ExamDto`. 422 `{"error":"Judul wajib d
 200 `ExamDto`; 404.
 
 ### PUT /api/guru/exams/{id}
-Same body as POST. 200 `ExamDto`; 404; 422 as POST. A PUBLISHED exam is not editable: 409 `{"error":"Batalkan terbit dulu sebelum mengubah ujian"}` (unpublish first; GB8 will replace this with re-publish, `version` increments).
+Same body as POST. 200 `ExamDto`; 404; 422 as POST. Editing a PUBLISHED exam is allowed: it is re-published in the same transaction (`version` + 1, same token, new package); 422 if the edit leaves the exam unpublishable.
 
 ### DELETE /api/guru/exams/{id}
 204 (DRAFT only). 409 `{"error":"Ujian yang sudah dipublikasikan tidak bisa dihapus"}`; 404.
@@ -132,19 +132,19 @@ multipart fields: `text`, `qtype` (`SINGLE`|`MULTI`), `option_text` (repeated, 2
 Rules: text non-empty; SINGLE has exactly 1 correct, MULTI at least 1; image is JPEG or PNG by magic bytes and at most 300 KB (307200 bytes); `points` greater than 0 and at most 100 with at most 2 decimals.
 - 201 `QuestionDto`
 - 422 `{"error":"..."}`, one of: `Data tidak valid` (malformed multipart or non-numeric `correct`), `Teks soal wajib diisi`, `Tipe soal harus SINGLE atau MULTI`, `Soal harus punya 2 sampai 6 opsi yang terisi`, `Kunci jawaban merujuk opsi yang tidak ada`, `Soal pilihan tunggal harus punya tepat satu kunci`, `Soal pilihan ganda harus punya minimal satu kunci`, `Bobot soal harus lebih dari 0 dan paling besar 100`, `Gambar harus JPEG atau PNG`, `Gambar maksimal 300 KB`
-- 404 `Ujian tidak ditemukan`. 409 `{"error":"Batalkan terbit dulu sebelum mengubah soal"}` when the exam is PUBLISHED (POST, PUT and DELETE; GB8 replaces this with re-publish and a `version` bump).
+- 404 `Ujian tidak ditemukan`. On a PUBLISHED exam, POST, PUT and DELETE apply the change and re-publish in the same transaction (`version` + 1, same token); if the result is unpublishable (e.g. deleting the last question) 422 `{"error":"Ujian belum punya soal"}` and nothing changes.
 
 ### PUT /api/guru/questions/{id}
 Same multipart fields as POST, plus `remove_image=1` to delete the image. Options are updated in place by form order (`ord`), so option ids stay stable for existing positions; extra trailing options are deleted, new ones inserted.
 - 200 `QuestionDto`
 - 422 same messages as POST
 - 404 `Soal tidak ditemukan` (or `Ujian tidak ditemukan`)
-- 409 `{"error":"Batalkan terbit dulu sebelum mengubah soal"}` when the exam is PUBLISHED
+- Re-publishes (`version` + 1) when the exam is PUBLISHED; 422 as above if the exam becomes unpublishable
 
 ### DELETE /api/guru/questions/{id}
 204; remaining questions are renumbered contiguously from 1.
 - 404 `Soal tidak ditemukan`
-- 409 `{"error":"Batalkan terbit dulu sebelum mengubah soal"}` when the exam is PUBLISHED
+- Re-publishes (`version` + 1) when the exam is PUBLISHED; 422 as above if the exam becomes unpublishable
 
 ### GET /api/guru/questions/{id}/image
 200 raw bytes with `Content-Type: image/jpeg` or `image/png` and `X-Content-Type-Options: nosniff`; 404 `Gambar tidak ditemukan` if none (or unknown id).
@@ -162,11 +162,11 @@ multipart, field `file` (CSV). Header `soal,tipe,opsi_a,opsi_b,opsi_c,opsi_d,ops
 All three return 200 `ExamDto` (published ones carry `token` and the new `version`).
 
 ### POST /api/guru/exams/{id}/publish
-Builds and encrypts the package, sets `status:"PUBLISHED"`, `version` + 1, generates a token if missing. 422 with exactly one of:
+Builds and encrypts the package, sets `status:"PUBLISHED"`, `version` + 1, generates a token if missing (an existing token is kept). Publishing an already PUBLISHED exam re-publishes (`version` + 1). Invariant: `version` always equals the latest package version. 422 with exactly one of:
 `{"error":"Ujian belum punya soal"}`, `{"error":"Soal no 3 belum punya kunci jawaban yang valid"}`, `{"error":"Waktu selesai harus setelah waktu mulai"}`. 404.
 
 ### POST /api/guru/exams/{id}/regenerate-token
-New token, `version` + 1; the old token no longer decrypts the new package. 409 if the exam is not published.
+New token, `version` + 1; the old token no longer decrypts the new package. 409 `{"error":"Ujian belum diterbitkan"}` if the exam is not published; 404.
 
 ### POST /api/guru/exams/{id}/unpublish
 Back to `DRAFT`, token kept, `version` unchanged; phones see the exam disappear from `GET /exams`. 404.

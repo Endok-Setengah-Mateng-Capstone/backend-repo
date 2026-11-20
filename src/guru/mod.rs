@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod auth;
 pub mod exams;
+pub mod publish;
 pub mod questions;
 pub mod readiness;
 pub mod review;
@@ -45,5 +46,6 @@ pub fn router() -> Router<AppState> {
         .merge(students::router())
         .merge(questions::router())
         .merge(readiness::router())
+        .merge(publish::router())
         .layer(middleware::from_fn(content_type_guard))
 }
