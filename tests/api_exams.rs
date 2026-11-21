@@ -144,11 +144,39 @@ async fn package_of_other_class_is_404(pool: PgPool) {
 #[sqlx::test]
 async fn package_json_has_no_token_or_correct_keys(pool: PgPool) {
     let by = setup(&pool).await;
-    let id = exam(&pool, by, "t", "PUBLISHED", None).await;
-    sqlx::query("UPDATE exams SET token = 'SECRET1'")
+    let id = exam(&pool, by, "t", "DRAFT", None).await;
+    sqlx::query("DELETE FROM exam_packages")
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("UPDATE exams SET version = 0, token = 'Rahasia99' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let q = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO questions (id, exam_id, no, text, qtype) VALUES ($1,$2,1,'Soal?','SINGLE')",
+    )
+    .bind(q)
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (ord, correct) in [(0, true), (1, false)] {
+        sqlx::query(
+            "INSERT INTO options (id, question_id, ord, text, is_correct) VALUES ($1,$2,$3,'x',$4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(q)
+        .bind(ord)
+        .bind(correct)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // Real sealed package via the publish path.
+    backend::guru::publish::publish(&pool, id).await.unwrap();
     let app = app(pool).await;
     let (s, v) = api_json(
         &app,
@@ -160,7 +188,9 @@ async fn package_json_has_no_token_or_correct_keys(pool: PgPool) {
     .await;
     assert_eq!(s, StatusCode::OK);
     let body = v.to_string().to_lowercase();
-    assert!(!body.contains("token") && !body.contains("correct") && !body.contains("secret1"));
+    for bad in ["token", "correct", "iscorrect", "rahasia99"] {
+        assert!(!body.contains(bad), "leak: {bad}");
+    }
     let body = serde_json::to_string(&list(&app).await)
         .unwrap()
         .to_lowercase();
