@@ -4,6 +4,7 @@ use serde_json::json;
 /// Every variant except `Internal` carries the Indonesian message shown to the user.
 #[derive(Debug)]
 pub enum AppError {
+    BadRequest(String),
     Unauthorized(String),
     Forbidden(String),
     NotFound(String),
@@ -18,6 +19,7 @@ pub enum AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, msg) = match self {
+            Self::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             Self::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
             Self::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m),

@@ -129,7 +129,7 @@ pub async fn send_multipart_as(
     finish(app, req).await
 }
 
-/// Student API request (Bearer auth, optional JSON body).
+/// Student API request (Bearer auth, optional JSON body) from device `dev-1`.
 pub async fn api_json(
     app: &Router,
     method: Method,
@@ -137,9 +137,24 @@ pub async fn api_json(
     token: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    api_dev(app, method, path, token, Some("dev-1"), body).await
+}
+
+/// Like `api_json` with an explicit `X-Device-Id` (`None` omits the header).
+pub async fn api_dev(
+    app: &Router,
+    method: Method,
+    path: &str,
+    token: &str,
+    device: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut b = Request::builder().method(method).uri(path);
     if !token.is_empty() {
         b = b.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    if let Some(d) = device {
+        b = b.header("x-device-id", d);
     }
     let req = match body {
         Some(v) => b

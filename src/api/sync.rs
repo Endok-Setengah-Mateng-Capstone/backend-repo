@@ -1,4 +1,7 @@
-use super::auth::RequireStudent;
+use super::{
+    auth::RequireStudent,
+    device::{bind_or_check, BindResult, DeviceId},
+};
 use crate::{error::AppError, extract::JsonBody, AppState};
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -241,6 +244,7 @@ async fn answer(
 async fn ingest(
     tx: &mut Transaction<'_, Postgres>,
     st: &RequireStudent,
+    dev: &str,
     item: &SyncItem,
 ) -> Result<ItemOutcome, AppError> {
     let fresh = sqlx::query(
@@ -255,6 +259,15 @@ async fn ingest(
     if fresh == 0 {
         return Ok(ItemOutcome::Duplicate);
     }
+    // The first item of an exam binds the device; later items from another one are quarantined.
+    let exam_id = serde_json::from_str::<serde_json::Value>(&item.payload_json)
+        .ok()
+        .and_then(|v| v["examId"].as_str()?.parse::<Uuid>().ok());
+    if let Some(e) = exam_id {
+        if bind_or_check(tx, e, &st.nisn, dev, true).await? == BindResult::Mismatch {
+            return quarantine("DEVICE_MISMATCH");
+        }
+    }
     match item.kind.as_str() {
         "ANSWER" => answer(tx, &st.nisn, &st.class_name, &item.payload_json).await,
         "VIOLATION" => violation(tx, item, &st.nisn, &st.class_name).await,
@@ -266,6 +279,7 @@ async fn ingest(
 async fn sync(
     State(app): State<AppState>,
     st: RequireStudent,
+    DeviceId(dev): DeviceId,
     JsonBody(req): JsonBody<SyncReq>,
 ) -> Result<Json<SyncRes>, AppError> {
     if req.items.len() > MAX_ITEMS {
@@ -277,7 +291,7 @@ async fn sync(
     for item in &req.items {
         // One transaction per item: a failing item cannot roll back the rest of the batch.
         let mut tx = app.pool.begin().await?;
-        match ingest(&mut tx, &st, item).await? {
+        match ingest(&mut tx, &st, &dev, item).await? {
             ItemOutcome::Applied | ItemOutcome::Duplicate => tx.commit().await?,
             ItemOutcome::Quarantined(reason) => {
                 sqlx::query(

@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod device;
 pub mod dto;
 pub mod exams;
 pub mod sync;
@@ -12,4 +13,5 @@ pub fn router() -> Router<AppState> {
         .merge(auth::router())
         .merge(exams::router())
         .merge(sync::router())
+        .merge(device::router())
 }

@@ -1,4 +1,7 @@
-use super::auth::RequireStudent;
+use super::{
+    auth::RequireStudent,
+    device::{bind_or_check, mismatch, BindResult, DeviceId},
+};
 use crate::{error::AppError, AppState};
 use axum::{
     extract::{Path, State},
@@ -38,6 +41,7 @@ async fn list(st: State<AppState>, s: RequireStudent) -> Result<Json<Vec<ExamRow
 async fn package(
     st: State<AppState>,
     s: RequireStudent,
+    DeviceId(dev): DeviceId,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     let not_found = || AppError::NotFound("Ujian tidak ditemukan".into());
@@ -51,7 +55,14 @@ async fn package(
     .bind(&s.class_name)
     .fetch_optional(&st.pool)
     .await?;
-    env.map(Json).ok_or_else(not_found)
+    let env = env.ok_or_else(not_found)?;
+    let mut tx = st.pool.begin().await?;
+    let r = bind_or_check(&mut tx, id, &s.nisn, &dev, false).await?;
+    tx.commit().await?;
+    if r == BindResult::Mismatch {
+        return Err(mismatch());
+    }
+    Ok(Json(env))
 }
 
 pub fn router() -> Router<AppState> {
