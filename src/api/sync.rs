@@ -53,9 +53,15 @@ async fn answer(
     let Ok(mut p) = serde_json::from_str::<AnswerPayload>(payload) else {
         return quarantine("invalid payload");
     };
-    let Some(answered_at) = DateTime::from_timestamp_millis(p.answered_at) else {
+    let Some(mut answered_at) = DateTime::from_timestamp_millis(p.answered_at) else {
         return quarantine("invalid answeredAt");
     };
+    // ponytail: phones with a wrong clock must not lose answers; clamp instead of reject,
+    // tolerance fixed at 5 min, make configurable if classes need it.
+    let now = Utc::now();
+    if answered_at > now + Duration::minutes(5) {
+        answered_at = now;
+    }
     let exam: Option<(DateTime<Utc>,)> = sqlx::query_as(
         "SELECT end_at FROM exams WHERE id = $1 AND status = 'PUBLISHED' \
          AND (class_name IS NULL OR class_name = $2)",
@@ -113,8 +119,9 @@ async fn answer(
     Ok(ItemOutcome::Applied)
 }
 
-/// Records the item id (dedupe) then applies its effect. The caller owns the transaction
-/// and must roll back on `Quarantined`.
+/// Records the item id (dedupe) then applies its effect. The caller owns the transaction and
+/// commits it for every outcome: validations are read-only, so a `Quarantined` item keeps its
+/// `processed_items` row and (written by the caller) its `rejected_items` row, making replays Duplicates.
 async fn ingest(
     tx: &mut Transaction<'_, Postgres>,
     st: &RequireStudent,
@@ -150,7 +157,6 @@ async fn sync(
         match ingest(&mut tx, &st, item).await? {
             ItemOutcome::Applied | ItemOutcome::Duplicate => tx.commit().await?,
             ItemOutcome::Quarantined(reason) => {
-                tx.rollback().await?;
                 sqlx::query(
                     "INSERT INTO rejected_items (id, nisn, reason, payload) VALUES ($1,$2,$3,$4) \
                      ON CONFLICT DO NOTHING",
@@ -159,8 +165,9 @@ async fn sync(
                 .bind(&st.nisn)
                 .bind(reason)
                 .bind(&item.payload_json)
-                .execute(&app.pool)
+                .execute(&mut *tx)
                 .await?;
+                tx.commit().await?;
             }
         }
         accepted_ids.push(item.id);

@@ -70,7 +70,7 @@ async fn exam(pool: &PgPool) -> Uuid {
         .await
         .unwrap();
     let e = Uuid::new_v4();
-    sqlx::query("INSERT INTO exams (id, title, start_at, end_at, status, created_by, class_name) VALUES ($1,'E', now() - interval '1 hour', now() + interval '1 hour','PUBLISHED',$2,'XII-A')")
+    sqlx::query("INSERT INTO exams (id, title, start_at, end_at, status, created_by, class_name) VALUES ($1,'E', now() - interval '2 hours', now() - interval '1 hour','PUBLISHED',$2,'XII-A')")
         .bind(e)
         .bind(uid)
         .execute(pool)
@@ -296,5 +296,115 @@ async fn unknown_option_id_quarantined(pool: PgPool) {
             rows(&pool, "rejected_items").await
         ),
         (0, 1)
+    );
+}
+
+#[sqlx::test]
+async fn replay_of_quarantined_stays_rejected(pool: PgPool) {
+    let f = fx(&pool).await;
+    sqlx::query("UPDATE exams SET status='DRAFT'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = app(pool.clone()).await;
+    let items = vec![answer(
+        Uuid::new_v4(),
+        f.exam,
+        f.q,
+        &[f.opts[0]],
+        f.end_ms - 1000,
+    )];
+    sync(&app, items.clone()).await;
+    sqlx::query("UPDATE exams SET status='PUBLISHED'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (s, v) = sync(&app, items.clone()).await;
+    assert_eq!(
+        (s, v),
+        (StatusCode::OK, json!({"acceptedIds":[items[0]["id"]]}))
+    );
+    assert_eq!(
+        (
+            rows(&pool, "rejected_items").await,
+            rows(&pool, "answers").await
+        ),
+        (1, 0)
+    );
+}
+
+#[sqlx::test]
+async fn future_answered_at_is_clamped_and_can_be_overwritten(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let far = f.end_ms + 10 * 24 * 3600 * 1000;
+    sync(
+        &app,
+        vec![answer(Uuid::new_v4(), f.exam, f.q, &[f.opts[0]], far)],
+    )
+    .await;
+    let (stored, late): (i64, bool) =
+        sqlx::query_as("SELECT (extract(epoch from answered_at)*1000)::bigint, late FROM answers")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let now: i64 = sqlx::query_scalar("SELECT (extract(epoch from now())*1000)::bigint")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(stored <= now && stored > now - 60_000, "clamped to now");
+    assert!(late, "clamped to now, which is after the exam end");
+    // A later-but-sane answer (now - 1s) must beat the clamped one only if newer; use now.
+    let (s, _) = sync(
+        &app,
+        vec![answer(
+            Uuid::new_v4(),
+            f.exam,
+            f.q,
+            &[f.opts[1]],
+            now + 1_000,
+        )],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let sel: String = sqlx::query_scalar("SELECT selected FROM answers")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sel, f.opts[1].to_string());
+}
+
+#[sqlx::test]
+async fn ineligible_exam_and_bad_payload_quarantined(pool: PgPool) {
+    let f = fx(&pool).await;
+    let draft = exam(&pool).await;
+    sqlx::query("UPDATE exams SET status='DRAFT' WHERE id=$1")
+        .bind(draft)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (dq, dopts) = question(&pool, draft, 1).await;
+    let other = exam(&pool).await;
+    sqlx::query("UPDATE exams SET class_name='XII-B' WHERE id=$1")
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (oq, oopts) = question(&pool, other, 1).await;
+    let app = app(pool.clone()).await;
+    let ids: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
+    let items = vec![
+        answer(ids[0], draft, dq, &[dopts[0]], f.end_ms - 1000),
+        answer(ids[1], other, oq, &[oopts[0]], f.end_ms - 1000),
+        json!({"id":ids[2],"kind":"ANSWER","payloadJson":"not json"}),
+    ];
+    let (s, v) = sync(&app, items).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({"acceptedIds":ids})));
+    assert_eq!(
+        (
+            rows(&pool, "answers").await,
+            rows(&pool, "rejected_items").await
+        ),
+        (0, 3)
     );
 }
