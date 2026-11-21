@@ -263,8 +263,11 @@ async fn ingest(
     let exam_id = serde_json::from_str::<serde_json::Value>(&item.payload_json)
         .ok()
         .and_then(|v| v["examId"].as_str()?.parse::<Uuid>().ok());
+    // Ineligible exams (draft, other class) never bind a device.
     if let Some(e) = exam_id {
-        if bind_or_check(tx, e, &st.nisn, dev, true).await? == BindResult::Mismatch {
+        if eligible(tx, e, &st.class_name).await?
+            && bind_or_check(tx, e, &st.nisn, dev, true).await? == BindResult::Mismatch
+        {
             return quarantine("DEVICE_MISMATCH");
         }
     }

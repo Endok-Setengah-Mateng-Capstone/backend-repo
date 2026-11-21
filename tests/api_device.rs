@@ -254,3 +254,55 @@ async fn binding_is_per_exam(pool: PgPool) {
     assert_eq!(heartbeat(&app, f.exams[1], "dev-b").await.0, StatusCode::OK);
     assert_eq!(heartbeat(&app, f.exams[0], "dev-b").await, mismatch());
 }
+
+#[sqlx::test]
+async fn ineligible_exam_sync_does_not_bind(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    sqlx::query("UPDATE exams SET status='DRAFT'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sync_answer(&app, &f, "dev-a").await.0, StatusCode::OK);
+    assert_eq!(count(&pool, "device_bindings").await, 0);
+    sqlx::query("UPDATE exams SET status='PUBLISHED'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(heartbeat(&app, f.exams[0], "dev-b").await.0, StatusCode::OK);
+    assert_eq!(bound(&pool, f.exams[0]).await.as_deref(), Some("dev-b"));
+}
+
+#[sqlx::test]
+async fn quarantined_item_replay_stays_rejected_after_reset(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    ready(&app, f.exams[0], "dev-a").await;
+    let payload =
+        json!({"examId":f.exams[0],"questionId":f.q,"selected":[f.opt],"answeredAt":1000});
+    let id = Uuid::new_v4();
+    let body = json!({"items":[{"id":id,"kind":"ANSWER","payloadJson":payload.to_string()}]});
+    call(&app, Method::POST, "/sync", "dev-b", Some(body.clone())).await;
+    assert_eq!(count(&pool, "rejected_items").await, 1);
+    sqlx::query("DELETE FROM device_bindings")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (s, v) = call(&app, Method::POST, "/sync", "dev-b", Some(body)).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({"acceptedIds":[id]})));
+    assert_eq!(count(&pool, "answers").await, 0);
+    assert_eq!(count(&pool, "rejected_items").await, 1);
+}
+
+#[sqlx::test]
+async fn concurrent_ready_from_two_devices_binds_exactly_one(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let (a, b) = tokio::join!(
+        ready(&app, f.exams[0], "dev-a"),
+        ready(&app, f.exams[0], "dev-b")
+    );
+    let mut s = [a.0, b.0];
+    s.sort();
+    assert_eq!(s, [StatusCode::NO_CONTENT, StatusCode::CONFLICT]);
+}
