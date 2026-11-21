@@ -408,3 +408,179 @@ async fn ineligible_exam_and_bad_payload_quarantined(pool: PgPool) {
         (0, 3)
     );
 }
+
+fn violation(id: Uuid, exam: Uuid, cat: &str, dur: i64) -> Value {
+    let payload = json!({"examId":exam,"category":cat,"startedAt":1_700_000_000_000i64,"durationMs":dur,"questionNo":3});
+    json!({"id":id,"kind":"VIOLATION","payloadJson":payload.to_string()})
+}
+
+fn submit(id: Uuid, exam: Uuid, at: i64) -> Value {
+    let payload = json!({"examId":exam,"submittedAt":at});
+    json!({"id":id,"kind":"SUBMIT","payloadJson":payload.to_string()})
+}
+
+#[sqlx::test]
+async fn violation_inserted_with_item_id_as_pk(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let id = Uuid::new_v4();
+    let (s, v) = sync(&app, vec![violation(id, f.exam, "APP_EXIT", 1500)]).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({"acceptedIds":[id]})));
+    let (pk, nisn, cat, dur, qn): (Uuid, String, String, i64, i32) =
+        sqlx::query_as("SELECT id, nisn, category, duration_ms, question_no FROM violations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (pk, nisn.as_str(), cat.as_str(), dur, qn),
+        (id, "111", "APP_EXIT", 1500, 3)
+    );
+}
+
+#[sqlx::test]
+async fn bad_category_quarantined_and_acknowledged(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let id = Uuid::new_v4();
+    let (s, v) = sync(&app, vec![violation(id, f.exam, "drop table", 0)]).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({"acceptedIds":[id]})));
+    assert_eq!(
+        (
+            rows(&pool, "violations").await,
+            rows(&pool, "rejected_items").await
+        ),
+        (0, 1)
+    );
+}
+
+#[sqlx::test]
+async fn negative_duration_quarantined(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    sync(
+        &app,
+        vec![violation(Uuid::new_v4(), f.exam, "APP_EXIT", -1)],
+    )
+    .await;
+    assert_eq!(
+        (
+            rows(&pool, "violations").await,
+            rows(&pool, "rejected_items").await
+        ),
+        (0, 1)
+    );
+}
+
+#[sqlx::test]
+async fn one_bad_item_among_50_others_applied(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let ids: Vec<Uuid> = (0..50).map(|_| Uuid::new_v4()).collect();
+    let items = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| violation(*id, f.exam, if i == 20 { "bad cat" } else { "APP_EXIT" }, 0))
+        .collect();
+    let (s, v) = sync(&app, items).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({"acceptedIds":ids})));
+    assert_eq!(
+        (
+            rows(&pool, "violations").await,
+            rows(&pool, "rejected_items").await
+        ),
+        (49, 1)
+    );
+}
+
+#[sqlx::test]
+async fn submit_keeps_earliest(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let t = f.end_ms - 60_000;
+    for at in [t, t - 5000, t + 5000] {
+        sync(&app, vec![submit(Uuid::new_v4(), f.exam, at)]).await;
+    }
+    let got: Vec<i64> = sqlx::query_scalar(
+        "SELECT (extract(epoch from submitted_at)*1000)::bigint FROM submissions",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(got, vec![t - 5000]);
+}
+
+#[sqlx::test]
+async fn unknown_kind_quarantined(pool: PgPool) {
+    fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let id = Uuid::new_v4();
+    let (s, v) = sync(
+        &app,
+        vec![json!({"id":id,"kind":"WHAT","payloadJson":"{}"})],
+    )
+    .await;
+    assert_eq!((s, v), (StatusCode::OK, json!({"acceptedIds":[id]})));
+    assert_eq!(rows(&pool, "rejected_items").await, 1);
+}
+
+#[sqlx::test]
+async fn items_201_rejected_413(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let items = (0..201)
+        .map(|_| violation(Uuid::new_v4(), f.exam, "APP_EXIT", 0))
+        .collect();
+    let (s, v) = sync(&app, items).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(v["error"].is_string());
+    assert_eq!(rows(&pool, "violations").await, 0);
+}
+
+#[sqlx::test]
+async fn body_over_1mb_rejected_413(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let item = json!({"id":Uuid::new_v4(),"kind":"VIOLATION","payloadJson":"x".repeat(1_100_000)});
+    let _ = f;
+    let (s, v) = sync(&app, vec![item]).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(v["error"].is_string());
+}
+
+#[sqlx::test]
+async fn violation_for_ineligible_exam_quarantined(pool: PgPool) {
+    let f = fx(&pool).await;
+    sqlx::query("UPDATE exams SET class_name='XII-B'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = app(pool.clone()).await;
+    sync(&app, vec![violation(Uuid::new_v4(), f.exam, "APP_EXIT", 0)]).await;
+    assert_eq!(
+        (
+            rows(&pool, "violations").await,
+            rows(&pool, "rejected_items").await
+        ),
+        (0, 1)
+    );
+}
+
+#[sqlx::test]
+async fn deactivated_student_sync_403_no_rows_written(pool: PgPool) {
+    let f = fx(&pool).await;
+    sqlx::query("UPDATE students SET active=false")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = app(pool.clone()).await;
+    let (s, _) = sync(&app, vec![violation(Uuid::new_v4(), f.exam, "APP_EXIT", 0)]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(
+        (
+            rows(&pool, "violations").await,
+            rows(&pool, "processed_items").await,
+            rows(&pool, "rejected_items").await
+        ),
+        (0, 0, 0)
+    );
+}

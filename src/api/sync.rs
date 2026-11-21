@@ -1,6 +1,10 @@
 use super::auth::RequireStudent;
 use crate::{error::AppError, extract::JsonBody, AppState};
-use axum::{extract::State, routing::post, Json, Router};
+use axum::{
+    extract::{DefaultBodyLimit, State},
+    routing::post,
+    Json, Router,
+};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -38,6 +42,115 @@ struct AnswerPayload {
     question_id: Uuid,
     selected: Vec<Uuid>,
     answered_at: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViolationPayload {
+    exam_id: Uuid,
+    category: String,
+    started_at: i64,
+    duration_ms: i64,
+    question_no: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubmitPayload {
+    exam_id: Uuid,
+    submitted_at: i64,
+}
+
+const MAX_ITEMS: usize = 200;
+const MAX_BODY: usize = 1024 * 1024;
+
+/// Same clamp as answers: a phone clock more than 5 min ahead is treated as "now", not rejected.
+fn client_time(ms: i64) -> Option<DateTime<Utc>> {
+    let t = DateTime::from_timestamp_millis(ms)?;
+    let now = Utc::now();
+    Some(if t > now + Duration::minutes(5) {
+        now
+    } else {
+        t
+    })
+}
+
+async fn eligible(
+    tx: &mut PgConnection,
+    exam_id: Uuid,
+    class_name: &str,
+) -> Result<bool, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM exams WHERE id = $1 AND status = 'PUBLISHED'          AND (class_name IS NULL OR class_name = $2))",
+    )
+    .bind(exam_id)
+    .bind(class_name)
+    .fetch_one(tx)
+    .await?)
+}
+
+async fn violation(
+    tx: &mut PgConnection,
+    item: &SyncItem,
+    nisn: &str,
+    class_name: &str,
+) -> Result<ItemOutcome, AppError> {
+    let Ok(p) = serde_json::from_str::<ViolationPayload>(&item.payload_json) else {
+        return quarantine("invalid payload");
+    };
+    // Unknown categories are stored on purpose: only the shape is validated.
+    let shape_ok = (1..=32).contains(&p.category.len())
+        && p.category
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b == b'_');
+    if !shape_ok || p.duration_ms < 0 || p.question_no < 0 {
+        return quarantine("invalid violation");
+    }
+    let Some(started_at) = client_time(p.started_at) else {
+        return quarantine("invalid startedAt");
+    };
+    if !eligible(tx, p.exam_id, class_name).await? {
+        return quarantine("exam not eligible");
+    }
+    sqlx::query(
+        "INSERT INTO violations (id, exam_id, nisn, category, started_at, duration_ms, question_no)          VALUES ($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(item.id)
+    .bind(p.exam_id)
+    .bind(nisn)
+    .bind(p.category)
+    .bind(started_at)
+    .bind(p.duration_ms)
+    .bind(p.question_no)
+    .execute(tx)
+    .await?;
+    Ok(ItemOutcome::Applied)
+}
+
+async fn submit(
+    tx: &mut PgConnection,
+    nisn: &str,
+    class_name: &str,
+    payload: &str,
+) -> Result<ItemOutcome, AppError> {
+    let Ok(p) = serde_json::from_str::<SubmitPayload>(payload) else {
+        return quarantine("invalid payload");
+    };
+    let Some(submitted_at) = client_time(p.submitted_at) else {
+        return quarantine("invalid submittedAt");
+    };
+    if !eligible(tx, p.exam_id, class_name).await? {
+        return quarantine("exam not eligible");
+    }
+    sqlx::query(
+        "INSERT INTO submissions (exam_id, nisn, submitted_at) VALUES ($1,$2,$3)          ON CONFLICT (exam_id, nisn) DO UPDATE SET submitted_at = LEAST(submissions.submitted_at, EXCLUDED.submitted_at)",
+    )
+    .bind(p.exam_id)
+    .bind(nisn)
+    .bind(submitted_at)
+    .execute(tx)
+    .await?;
+    Ok(ItemOutcome::Applied)
 }
 
 fn quarantine(reason: &str) -> Result<ItemOutcome, AppError> {
@@ -141,6 +254,8 @@ async fn ingest(
     }
     match item.kind.as_str() {
         "ANSWER" => answer(tx, &st.nisn, &st.class_name, &item.payload_json).await,
+        "VIOLATION" => violation(tx, item, &st.nisn, &st.class_name).await,
+        "SUBMIT" => submit(tx, &st.nisn, &st.class_name, &item.payload_json).await,
         _ => quarantine("unknown kind"),
     }
 }
@@ -150,6 +265,11 @@ async fn sync(
     st: RequireStudent,
     JsonBody(req): JsonBody<SyncReq>,
 ) -> Result<Json<SyncRes>, AppError> {
+    if req.items.len() > MAX_ITEMS {
+        return Err(AppError::PayloadTooLarge(
+            "Terlalu banyak item (maks 200)".into(),
+        ));
+    }
     let mut accepted_ids = Vec::with_capacity(req.items.len());
     for item in &req.items {
         // One transaction per item: a failing item cannot roll back the rest of the batch.
@@ -176,5 +296,5 @@ async fn sync(
 }
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/sync", post(sync))
+    Router::new().route("/sync", post(sync).layer(DefaultBodyLimit::max(MAX_BODY)))
 }

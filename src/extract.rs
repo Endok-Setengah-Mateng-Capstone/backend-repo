@@ -1,6 +1,7 @@
 use crate::error::AppError;
 use axum::{
     extract::{FromRequest, Request},
+    http::StatusCode,
     Json,
 };
 use serde::de::DeserializeOwned;
@@ -15,6 +16,11 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for JsonBody<T> {
         Json::<T>::from_request(req, st)
             .await
             .map(|Json(v)| Self(v))
-            .map_err(|_| AppError::Unprocessable("Data tidak valid".into()))
+            .map_err(|e| match e.status() {
+                StatusCode::PAYLOAD_TOO_LARGE => {
+                    AppError::PayloadTooLarge("Data terlalu besar".into())
+                }
+                _ => AppError::Unprocessable("Data tidak valid".into()),
+            })
     }
 }
