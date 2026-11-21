@@ -25,3 +25,30 @@ Every item id is returned once processed, replayed (duplicate) or quarantined (s
 `SUBMIT` payload `{"examId", "submittedAt": <epoch ms>}` -> upsert `submissions`, the earliest `submittedAt` is kept (clamped like `answeredAt`); exam must be eligible, else quarantined.
 Device binding: items are bound per `examId` in their payload; items from a device other than the bound one are quarantined with reason `DEVICE_MISMATCH` (payload kept in `rejected_items`), acknowledged and not applied. Missing/invalid `X-Device-Id` -> 400, nothing processed.
 Limits: more than 200 items or a body over 1 MB -> 413 `{"error": ...}`, nothing processed. 403 for an inactive student, no rows written.
+
+## Planned (Tasks 5b and 5c, not yet implemented)
+Exam-scoped routes (`ready`, `heartbeat`, `sync`, `package`) take header `X-Device-Id`; missing -> 400. A second device for the same exam gets 409 `{"error":"DEVICE_MISMATCH"}` (`package` only checks, never binds; first `ready | heartbeat | sync` binds). On `/sync` a mismatching device does not get 409: its items are quarantined with reason `DEVICE_MISMATCH`, acknowledged and not applied, and one `device_alerts` row is written per (exam, nisn, device).
+
+### POST /exams/{id}/ready
+Body `{"version": int}` -> 204. 401/403 as `/time`, 404 unknown or ineligible exam, 409 `DEVICE_MISMATCH`, 422 malformed body.
+
+### POST /exams/{id}/heartbeat
+Body `{"answeredCount": int}` -> 200 `{"serverNowMs": <epoch ms>}`. `last_seen` uses the server clock. 401/403/404/409/422 as `/ready`.
+
+### GET /exams/{id}/my-answers
+200 `{"answers": [{"questionId": uuid, "selected": [uuid], "answeredAt": <epoch ms>}], "submittedAt": <epoch ms>|null}` for the session student only. 401/403/404 as `/ready`.
+
+## Status codes
+| Code | Meaning |
+|------|---------|
+| 400 | missing `X-Device-Id` (5b) |
+| 401 | missing, expired or unknown session token (wrong login credentials on `/auth/login`) |
+| 403 | inactive student |
+| 404 | unknown, unpublished or ineligible exam |
+| 409 | `DEVICE_MISMATCH` (5b) |
+| 413 | `/sync` with more than 200 items or a body over 1 MB |
+| 422 | malformed JSON body |
+| 429 | `/auth/login` after 5 failed attempts for a NISN in 10 minutes |
+
+## Contract fixture
+`fixtures/sync_batch.json` is a `/sync` body (one `ANSWER`, `VIOLATION`, `SUBMIT`) byte-identical to the Android `app/src/test/resources/sync_batch.json`; `tests/api_contract.rs` posts it.
