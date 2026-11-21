@@ -8,5 +8,8 @@ use axum::Router;
 
 /// Student routes (`/auth/login`, `/time`, ...). Deliberately not under `/api/guru`, so the guru content-type guard does not apply.
 pub fn router() -> Router<AppState> {
-    Router::new().merge(auth::router()).merge(exams::router()).merge(sync::router())
+    Router::new()
+        .merge(auth::router())
+        .merge(exams::router())
+        .merge(sync::router())
 }
