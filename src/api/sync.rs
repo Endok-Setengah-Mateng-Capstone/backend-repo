@@ -81,7 +81,8 @@ async fn eligible(
     class_name: &str,
 ) -> Result<bool, AppError> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM exams WHERE id = $1 AND status = 'PUBLISHED'          AND (class_name IS NULL OR class_name = $2))",
+        "SELECT EXISTS (SELECT 1 FROM exams WHERE id = $1 AND status = 'PUBLISHED' \
+         AND (class_name IS NULL OR class_name = $2))",
     )
     .bind(exam_id)
     .bind(class_name)
@@ -113,7 +114,8 @@ async fn violation(
         return quarantine("exam not eligible");
     }
     sqlx::query(
-        "INSERT INTO violations (id, exam_id, nisn, category, started_at, duration_ms, question_no)          VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO violations (id, exam_id, nisn, category, started_at, duration_ms, question_no) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7)",
     )
     .bind(item.id)
     .bind(p.exam_id)
@@ -143,7 +145,8 @@ async fn submit(
         return quarantine("exam not eligible");
     }
     sqlx::query(
-        "INSERT INTO submissions (exam_id, nisn, submitted_at) VALUES ($1,$2,$3)          ON CONFLICT (exam_id, nisn) DO UPDATE SET submitted_at = LEAST(submissions.submitted_at, EXCLUDED.submitted_at)",
+        "INSERT INTO submissions (exam_id, nisn, submitted_at) VALUES ($1,$2,$3) \
+         ON CONFLICT (exam_id, nisn) DO UPDATE SET submitted_at = LEAST(submissions.submitted_at, EXCLUDED.submitted_at)",
     )
     .bind(p.exam_id)
     .bind(nisn)

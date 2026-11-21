@@ -9,7 +9,7 @@ Source of truth for the React SPA (`web-guru`) and the Rust handlers (plan tasks
 - Auth: cookie `session=<random id>`; `HttpOnly; SameSite=Strict; Path=/`, plus `Secure` when `COOKIE_SECURE=true`. Lifetime 12 hours. Sent automatically by the browser (`credentials: 'same-origin'`).
 - Roles: `ADMIN` (everything), `GURU` (exams, review, results). Routes marked `ADMIN` return 403 for `GURU`. All routes except `POST /login` return 401 without a valid, unexpired session.
 - Mutating requests (any non-GET) must use `Content-Type: application/json` or `multipart/form-data`; anything else returns **415** `{"error":"Content-Type tidak didukung"}`. This includes non-GET routes that need no data (logout, delete, publish, regenerate-token, unpublish, toggle, reset-device): the client always sends the body `{}` with `Content-Type: application/json`. A non-GET request with no `Content-Type` is 415.
-- Error body: `{"error":"<pesan Indonesia>"}`. Statuses used: 401 (no/expired session), 403 (role), 404, 409 (state conflict), 415, 422 (validation).
+- Error body: `{"error":"<pesan Indonesia>"}`. Statuses used: 401 (no/expired session), 403 (role), 404, 409 (state conflict), 413 `{"error":"Data terlalu besar"}` (JSON body over the size limit), 415, 422 (validation).
 - CSV import errors (422): `{"errors":[{"line":3,"message":"NISN harus berupa angka"}]}`. Imports are atomic: any error means nothing is stored.
 - CSV files: UTF-8, optional BOM, delimiter `,` or `;` auto-detected, blank lines skipped. Line numbers are 1-based file lines (header = line 1).
 - Time: input as WIB string `YYYY-MM-DDTHH:MM` (zone `Asia/Jakarta`), stored UTC. Responses carry epoch millis plus a formatted WIB string such as `"20/11/2026 07:30 WIB"`. The SPA never converts time zones.

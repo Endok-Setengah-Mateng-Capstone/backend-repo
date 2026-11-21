@@ -584,3 +584,72 @@ async fn deactivated_student_sync_403_no_rows_written(pool: PgPool) {
         (0, 0, 0)
     );
 }
+
+#[sqlx::test]
+async fn replayed_violation_and_submit_batch_keeps_counts(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let items = vec![
+        violation(Uuid::new_v4(), f.exam, "APP_EXIT", 10),
+        submit(Uuid::new_v4(), f.exam, f.end_ms - 1000),
+    ];
+    let a = sync(&app, items.clone()).await;
+    let b = sync(&app, items).await;
+    assert_eq!(a, b);
+    assert_eq!(
+        (
+            rows(&pool, "violations").await,
+            rows(&pool, "submissions").await,
+            rows(&pool, "rejected_items").await
+        ),
+        (1, 1, 0)
+    );
+}
+
+#[sqlx::test]
+async fn violation_payload_nisn_ignored_session_nisn_used(pool: PgPool) {
+    let f = fx(&pool).await;
+    student(&pool, "222").await;
+    let app = app(pool.clone()).await;
+    let payload = json!({"nisn":"222","examId":f.exam,"category":"APP_EXIT","startedAt":1_700_000_000_000i64,"durationMs":0,"questionNo":1});
+    let item = json!({"id":Uuid::new_v4(),"kind":"VIOLATION","payloadJson":payload.to_string()});
+    sync(&app, vec![item]).await;
+    let nisn: Vec<String> = sqlx::query_scalar("SELECT nisn FROM violations")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(nisn, vec!["111"]);
+}
+
+#[sqlx::test]
+async fn future_started_at_clamped(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let far = f.end_ms + 10 * 24 * 3600 * 1000;
+    let payload = json!({"examId":f.exam,"category":"APP_EXIT","startedAt":far,"durationMs":0,"questionNo":1});
+    let item = json!({"id":Uuid::new_v4(),"kind":"VIOLATION","payloadJson":payload.to_string()});
+    sync(&app, vec![item]).await;
+    let (stored, now): (i64, i64) = sqlx::query_as(
+        "SELECT (extract(epoch from started_at)*1000)::bigint, (extract(epoch from now())*1000)::bigint FROM violations",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(stored <= now && stored > now - 60_000, "clamped to now");
+}
+
+#[sqlx::test]
+async fn negative_question_no_quarantined(pool: PgPool) {
+    let f = fx(&pool).await;
+    let app = app(pool.clone()).await;
+    let payload = json!({"examId":f.exam,"category":"APP_EXIT","startedAt":1_700_000_000_000i64,"durationMs":0,"questionNo":-1});
+    let item = json!({"id":Uuid::new_v4(),"kind":"VIOLATION","payloadJson":payload.to_string()});
+    sync(&app, vec![item]).await;
+    assert_eq!(
+        (
+            rows(&pool, "violations").await,
+            rows(&pool, "rejected_items").await
+        ),
+        (0, 1)
+    );
+}

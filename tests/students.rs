@@ -192,3 +192,19 @@ async fn duplicate_guru_username_422(pool: PgPool) {
     .await;
     assert_eq!(st, StatusCode::OK);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn oversized_json_body_is_413_json(pool: PgPool) {
+    let app = common::app(pool.clone()).await;
+    let admin = common::login_as(&app, &pool, "ADMIN").await;
+    let (st, b) = common::send_json(
+        &app,
+        Method::POST,
+        "/api/guru/admin/students/111/reset-password",
+        &admin,
+        json!({"password":"x".repeat(3_000_000)}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(b, json!({"error":"Data terlalu besar"}));
+}
