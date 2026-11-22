@@ -1,0 +1,27 @@
+# SITE_ADDRESS unset -> plain HTTP on :80 (local check).
+# Production: SITE_ADDRESS=<school domain> -> Caddy obtains and renews HTTPS certificates automatically.
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		-Server
+	}
+
+	redir / /guru/ 302
+	redir /guru /guru/ 308
+
+	# Guru SPA (web-guru/dist mounted at /srv/guru); unknown paths fall back to the SPA entry.
+	handle /guru/* {
+		root * /srv
+		try_files {path} /guru/index.html
+		file_server
+	}
+
+	# Everything else: student API, guru JSON API, /health.
+	handle {
+		reverse_proxy app:3000
+	}
+}

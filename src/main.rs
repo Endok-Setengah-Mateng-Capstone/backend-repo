@@ -15,10 +15,13 @@ async fn main() {
         .await
         .expect("db connect");
     sqlx::migrate!().run(&pool).await.expect("migrate");
-    if let (Ok(u), Ok(p)) = (
-        std::env::var("ADMIN_USERNAME"),
-        std::env::var("ADMIN_PASSWORD"),
-    ) {
+    // Empty values (e.g. unset compose variables) must never seed an admin without a password.
+    let non_empty = |k| {
+        std::env::var(k)
+            .ok()
+            .filter(|v: &String| !v.trim().is_empty())
+    };
+    if let (Some(u), Some(p)) = (non_empty("ADMIN_USERNAME"), non_empty("ADMIN_PASSWORD")) {
         backend::guru::auth::seed_admin(&pool, &u, &p)
             .await
             .expect("seed admin");
