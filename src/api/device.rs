@@ -3,7 +3,7 @@ use crate::{error::AppError, extract::JsonBody, AppState};
 use axum::{
     extract::{FromRequestParts, Path, State},
     http::{request::Parts, StatusCode},
-    routing::post,
+    routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -121,26 +121,45 @@ async fn guard(
 
 #[derive(Deserialize)]
 struct ReadyReq {
-    #[allow(dead_code)]
     version: i32,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HeartbeatReq {
-    #[allow(dead_code)]
     answered_count: i32,
 }
 
-// ponytail: Task 5b only binds/checks here; Task 5c adds readiness/presence writes.
+fn non_negative(n: i32, what: &str) -> Result<(), AppError> {
+    if n < 0 {
+        return Err(AppError::Unprocessable(format!(
+            "{what} tidak boleh negatif"
+        )));
+    }
+    Ok(())
+}
+
+// ponytail: readiness/presence handlers live here next to `guard` instead of a separate presence.rs.
 async fn ready(
     State(app): State<AppState>,
     st: RequireStudent,
     DeviceId(dev): DeviceId,
     Path(id): Path<String>,
-    JsonBody(_): JsonBody<ReadyReq>,
+    JsonBody(req): JsonBody<ReadyReq>,
 ) -> Result<StatusCode, AppError> {
-    guard(&app, &st, &id, &dev).await?;
+    non_negative(req.version, "version")?;
+    let exam = guard(&app, &st, &id, &dev).await?;
+    sqlx::query(
+        "INSERT INTO exam_readiness (exam_id, nisn, version, device_id) VALUES ($1,$2,$3,$4) \
+         ON CONFLICT (exam_id, nisn) DO UPDATE \
+         SET version = EXCLUDED.version, device_id = EXCLUDED.device_id, ready_at = now()",
+    )
+    .bind(exam)
+    .bind(&st.nisn)
+    .bind(req.version)
+    .bind(&dev)
+    .execute(&app.pool)
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -149,16 +168,80 @@ async fn heartbeat(
     st: RequireStudent,
     DeviceId(dev): DeviceId,
     Path(id): Path<String>,
-    JsonBody(_): JsonBody<HeartbeatReq>,
+    JsonBody(req): JsonBody<HeartbeatReq>,
 ) -> Result<Json<Value>, AppError> {
-    guard(&app, &st, &id, &dev).await?;
+    non_negative(req.answered_count, "answeredCount")?;
+    let exam = guard(&app, &st, &id, &dev).await?;
+    sqlx::query(
+        "INSERT INTO exam_presence (exam_id, nisn, answered_count) VALUES ($1,$2,$3) \
+         ON CONFLICT (exam_id, nisn) DO UPDATE \
+         SET last_seen = now(), answered_count = EXCLUDED.answered_count",
+    )
+    .bind(exam)
+    .bind(&st.nisn)
+    .bind(req.answered_count)
+    .execute(&app.pool)
+    .await?;
     Ok(Json(
         json!({"serverNowMs": chrono::Utc::now().timestamp_millis()}),
     ))
+}
+
+/// Restore for a reinstalled/second app: the session student's own answers. Checks the device, never binds.
+async fn my_answers(
+    State(app): State<AppState>,
+    st: RequireStudent,
+    DeviceId(dev): DeviceId,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let not_found = || AppError::NotFound("Ujian tidak ditemukan".into());
+    let exam: Uuid = id.parse().map_err(|_| not_found())?;
+    let mut tx = app.pool.begin().await?;
+    let ok: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM exams WHERE id = $1 AND status = 'PUBLISHED' \
+         AND (class_name IS NULL OR class_name = $2))",
+    )
+    .bind(exam)
+    .bind(&st.class_name)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !ok {
+        return Err(not_found());
+    }
+    let r = bind_or_check(&mut tx, exam, &st.nisn, &dev, false).await?;
+    tx.commit().await?;
+    if r == BindResult::Mismatch {
+        return Err(mismatch());
+    }
+    let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
+        "SELECT question_id, selected, (extract(epoch FROM answered_at) * 1000)::bigint \
+         FROM answers WHERE exam_id = $1 AND nisn = $2 ORDER BY question_id",
+    )
+    .bind(exam)
+    .bind(&st.nisn)
+    .fetch_all(&app.pool)
+    .await?;
+    let submitted: Option<i64> = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM submitted_at) * 1000)::bigint FROM submissions \
+         WHERE exam_id = $1 AND nisn = $2",
+    )
+    .bind(exam)
+    .bind(&st.nisn)
+    .fetch_optional(&app.pool)
+    .await?;
+    let answers: Vec<Value> = rows
+        .into_iter()
+        .map(|(q, sel, at)| {
+            let selected: Vec<&str> = sel.split(',').filter(|s| !s.is_empty()).collect();
+            json!({"questionId": q, "selected": selected, "answeredAt": at})
+        })
+        .collect();
+    Ok(Json(json!({"answers": answers, "submittedAt": submitted})))
 }
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/exams/:id/ready", post(ready))
         .route("/exams/:id/heartbeat", post(heartbeat))
+        .route("/exams/:id/my-answers", get(my_answers))
 }

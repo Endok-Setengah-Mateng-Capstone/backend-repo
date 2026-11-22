@@ -271,12 +271,24 @@ async fn ingest(
             return quarantine("DEVICE_MISMATCH");
         }
     }
-    match item.kind.as_str() {
+    let out = match item.kind.as_str() {
         "ANSWER" => answer(tx, &st.nisn, &st.class_name, &item.payload_json).await,
         "VIOLATION" => violation(tx, item, &st.nisn, &st.class_name).await,
         "SUBMIT" => submit(tx, &st.nisn, &st.class_name, &item.payload_json).await,
         _ => quarantine("unknown kind"),
+    }?;
+    // Applied implies a parsed, eligible exam id: contact counts as presence.
+    if let (ItemOutcome::Applied, Some(e)) = (&out, exam_id) {
+        sqlx::query(
+            "INSERT INTO exam_presence (exam_id, nisn) VALUES ($1,$2) \
+             ON CONFLICT (exam_id, nisn) DO UPDATE SET last_seen = now()",
+        )
+        .bind(e)
+        .bind(&st.nisn)
+        .execute(&mut **tx)
+        .await?;
     }
+    Ok(out)
 }
 
 async fn sync(
