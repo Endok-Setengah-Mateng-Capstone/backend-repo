@@ -1,17 +1,24 @@
+# One file, one env file per stack:
+#   dev:        docker compose up -d db                      (reads .env, project "backend")
+#   staging:    docker compose --env-file .env.staging up -d --build
+#   production: docker compose --env-file .env.production up -d --build
+# COMPOSE_PROJECT_NAME in the env file keeps containers and volumes of the stacks apart.
+# Only production runs Caddy (profile "edge"); it serves both domains on 80/443 and reaches
+# the staging app over the shared external network "ujian-edge" (docker network create ujian-edge).
 services:
   db:
     image: postgres:16
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ujian
+      POSTGRES_USER: ${POSTGRES_USER:-ujian}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ujian}
-      POSTGRES_DB: ujian
+      POSTGRES_DB: ${POSTGRES_DB:-ujian}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ujian -d ujian"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -23,26 +30,43 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://ujian:${POSTGRES_PASSWORD:-ujian}@db:5432/ujian
-      COOKIE_SECURE: "true"
+      DATABASE_URL: postgres://${POSTGRES_USER:-ujian}:${POSTGRES_PASSWORD:-ujian}@db:5432/${POSTGRES_DB:-ujian}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    networks:
+      - default
+      - edge
 
   caddy:
     image: caddy:2
+    profiles: ["edge"]
     restart: unless-stopped
     depends_on:
       - app
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+      STAGING_SITE_ADDRESS: ${STAGING_SITE_ADDRESS:-:8081}
+      # Container names, not "app": both stacks' apps sit on "ujian-edge" under the alias "app".
+      APP_UPSTREAM: ${APP_UPSTREAM:-app:3000}
+      STAGING_APP_UPSTREAM: ${STAGING_APP_UPSTREAM:-ujian-staging-app-1:3000}
     ports:
       - "80:80"
       - "443:443"
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ../web-guru/dist:/srv/guru:ro
+      - ${WEB_DIST:-../web-guru/dist}:/srv/guru:ro
+      - ${STAGING_WEB_DIST:-../web-guru/dist}:/srv/staging/guru:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      - default
+      - edge
+
+networks:
+  edge:
+    name: ujian-edge
+    external: true
 
 volumes:
   pgdata:

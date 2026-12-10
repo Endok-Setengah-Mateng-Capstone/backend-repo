@@ -1,6 +1,6 @@
-# SITE_ADDRESS unset -> plain HTTP on :80 (local check).
-# Production: SITE_ADDRESS=<school domain> -> Caddy obtains and renews HTTPS certificates automatically.
-{$SITE_ADDRESS::80} {
+# One site definition, used by production and staging.
+# args[0]: directory holding guru/ (web-guru dist), args[1]: backend upstream host:port.
+(guru_site) {
 	encode zstd gzip
 
 	header {
@@ -13,15 +13,26 @@
 	redir / /guru/ 302
 	redir /guru /guru/ 308
 
-	# Guru SPA (web-guru/dist mounted at /srv/guru); unknown paths fall back to the SPA entry.
+	# Guru SPA; unknown paths fall back to the SPA entry.
 	handle /guru/* {
-		root * /srv
+		root * {args[0]}
 		try_files {path} /guru/index.html
 		file_server
 	}
 
 	# Everything else: student API, guru JSON API, /health.
 	handle {
-		reverse_proxy app:3000
+		reverse_proxy {args[1]}
 	}
+}
+
+# SITE_ADDRESS unset -> plain HTTP on :80 (local check).
+# Production: SITE_ADDRESS=<school domain> -> Caddy obtains and renews HTTPS certificates automatically.
+{$SITE_ADDRESS::80} {
+	import guru_site /srv {$APP_UPSTREAM:app:3000}
+}
+
+# Staging: STAGING_SITE_ADDRESS=staging.<school domain>. Unset -> internal :8081 (not published).
+{$STAGING_SITE_ADDRESS::8081} {
+	import guru_site /srv/staging {$STAGING_APP_UPSTREAM:ujian-staging-app-1:3000}
 }
