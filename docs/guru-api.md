@@ -48,6 +48,11 @@ Body `{"username":"guru2","name":"Pak Budi","password":"secret123"}`. Creates a 
 [{"nisn":"1234567890","name":"Ani Lestari","className":"XII IPA 1","active":true}]
 ```
 
+### POST /api/guru/admin/students
+Create one student. Body `{"nisn":"1234567890","name":"Ani Lestari","className":"XII IPA 1","password":"secret"}`; fields are trimmed, same rules as the CSV import.
+- 201 `{"nisn":"1234567890","name":"Ani Lestari","className":"XII IPA 1","active":true}`
+- 422 `{"error":"NISN harus berupa angka"}`, `{"error":"Nama, kelas, dan password wajib diisi"}`, or `{"error":"NISN sudah terdaftar"}` (existing NISN is not overwritten; use reset-password)
+
 ### POST /api/guru/admin/students/import
 multipart, field `file` (CSV). Header `nisn,nama,kelas,password`. Existing NISN is upserted (password re-hashed).
 - 200 `{"imported":30}`

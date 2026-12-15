@@ -135,6 +135,38 @@ async fn reset_password_and_toggle(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn create_single_student(pool: PgPool) {
+    let app = common::app(pool.clone()).await;
+    let admin = common::login_as(&app, &pool, "ADMIN").await;
+    let url = "/api/guru/admin/students";
+    let body = json!({"nisn":" 111 ","name":"Ani","className":"XII","password":"pw1"});
+    let (st, b) = common::send_json(&app, Method::POST, url, &admin, body.clone()).await;
+    assert_eq!(
+        (st, &b),
+        (
+            StatusCode::CREATED,
+            &json!({"nisn":"111","name":"Ani","className":"XII","active":true})
+        )
+    );
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM students WHERE nisn='111'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(verify_password("pw1", &hash));
+    let (st, b) = common::send_json(&app, Method::POST, url, &admin, body).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(b["error"], "NISN sudah terdaftar");
+    let bad_nisn = json!({"nisn":"12a","name":"B","className":"X","password":"p"});
+    let (st, b) = common::send_json(&app, Method::POST, url, &admin, bad_nisn).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(b["error"], "NISN harus berupa angka");
+    let no_name = json!({"nisn":"222","name":" ","className":"X","password":"p"});
+    let (st, _) = common::send_json(&app, Method::POST, url, &admin, no_name).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(count(&pool).await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn guru_gets_403_on_admin_students(pool: PgPool) {
     let app = common::app(pool.clone()).await;
     let guru = common::login_as(&app, &pool, "GURU").await;
@@ -143,6 +175,15 @@ async fn guru_gets_403_on_admin_students(pool: PgPool) {
     let (st, _) = common::get_json(&app, "/api/guru/admin/accounts", &guru).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, _) = common::send_multipart(&app, IMPORT, &guru, &[("file", "s.csv", b"x")]).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = common::send_json(
+        &app,
+        Method::POST,
+        "/api/guru/admin/students",
+        &guru,
+        json!({"nisn":"111","name":"A","className":"X","password":"p"}),
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 }
 
