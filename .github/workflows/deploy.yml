@@ -55,9 +55,10 @@ jobs:
             cd "$DEPLOY_PATH"
             mkdir -p ~/backups
             # Migrations run when the app starts, so back up first.
+            # </dev/null: exec would otherwise swallow the rest of this script from stdin.
             docker compose exec -T db \
               sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' \
-              > ~/backups/ujian-$(date +%F-%H%M%S).sql
+              </dev/null > ~/backups/ujian-$(date +%F-%H%M%S).sql
             git pull --ff-only
             docker compose up -d --build
             sleep 5
