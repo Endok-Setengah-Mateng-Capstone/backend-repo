@@ -53,6 +53,8 @@ struct QRow {
 pub use crate::image_prep::sniff_image;
 use crate::image_prep::{prepare, MAX_UPLOAD};
 
+static IMAGE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 fn unprocessable<T>(m: &str) -> Result<T, AppError> {
     Err(AppError::Unprocessable(m.into()))
 }
@@ -131,7 +133,14 @@ async fn parse_form(mut mp: Multipart) -> Result<Form, AppError> {
                 if b.len() > MAX_UPLOAD {
                     return unprocessable("Gambar maksimal 5 MB");
                 }
-                // Decoding and resizing a phone photo is CPU-heavy: keep it off the async workers.
+                // Decoding and resizing a phone photo is CPU- and memory-heavy: keep it off the
+                // async workers and run at most two at once.
+                // ponytail: fixed 2 slots for a handful of teachers; make it configurable if
+                // uploads start queueing.
+                let _slot = IMAGE_SLOTS
+                    .acquire()
+                    .await
+                    .map_err(|e| AppError::Internal(format!("image slot: {e}")))?;
                 let prepared = tokio::task::spawn_blocking(move || prepare(&b))
                     .await
                     .map_err(|e| AppError::Internal(format!("image task: {e}")))?;

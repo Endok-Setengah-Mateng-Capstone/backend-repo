@@ -11,6 +11,8 @@ pub const MAX_UPLOAD: usize = 5 * 1024 * 1024;
 const KEEP_BYTES: usize = 307_200;
 const MAX_SIDE: u32 = 1280;
 const JPEG_QUALITY: u8 = 80;
+/// Decoded-size cap: a 48 MP RGB phone photo (144 MB) fits, a crafted 16-bit RGBA image does not.
+const MAX_ALLOC: u64 = 256 * 1024 * 1024;
 
 const BAD_TYPE: &str = "Gambar harus JPEG atau PNG";
 const CORRUPT: &str = "Gambar rusak atau tidak bisa dibaca";
@@ -41,22 +43,32 @@ pub fn prepare(bytes: &[u8]) -> Result<(Vec<u8>, &'static str), &'static str> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(8000);
     limits.max_image_height = Some(8000);
-    limits.max_alloc = Some(512 * 1024 * 1024);
+    limits.max_alloc = Some(MAX_ALLOC);
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| CORRUPT)?;
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(decode_err)?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    // into_decoder only checks dimensions; the allocation cap must be checked here.
+    if decoder.total_bytes() > MAX_ALLOC {
+        return Err(TOO_LARGE_RES);
+    }
+    let exif = decoder.exif_metadata().unwrap_or(None);
+    let orientation = exif
+        .as_deref()
+        .and_then(Orientation::from_exif_chunk)
+        .unwrap_or(Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(decode_err)?;
     let fits = img.width().max(img.height()) <= MAX_SIDE;
-    if fits && bytes.len() <= KEEP_BYTES && orientation == Orientation::NoTransforms {
+    // Exif may carry GPS and camera data: only metadata-free images are kept as uploaded.
+    if fits && bytes.len() <= KEEP_BYTES && exif.is_none() {
         return Ok((bytes.to_vec(), mime));
     }
-    img.apply_orientation(orientation);
     if !fits {
         img = img.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle);
     }
+    // After the resize, so the rotation copies the small image (1280 box is symmetric).
+    img.apply_orientation(orientation);
     if mime == "image/png" {
         let mut out = Cursor::new(vec![]);
         img.write_to(&mut out, ImageFormat::Png)
@@ -214,5 +226,52 @@ mod tests {
             prepare(b"MZ\x90\x00 exe"),
             Err("Gambar harus JPEG atau PNG")
         );
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+
+    #[test]
+    fn huge_decode_size_rejected_before_allocation() {
+        // A 1x1 RGBA16 PNG whose header is patched to claim 6000x6000 (288 MB decoded),
+        // under the 8000 px cap but over the allocation cap.
+        let one =
+            DynamicImage::ImageRgba16(image::ImageBuffer::from_pixel(1, 1, Rgba([1u16, 2, 3, 4])));
+        let mut input = png(&one);
+        input[16..20].copy_from_slice(&6000u32.to_be_bytes());
+        input[20..24].copy_from_slice(&6000u32.to_be_bytes());
+        let crc = crc32(&input[12..29]);
+        input[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert_eq!(prepare(&input), Err("Gambar terlalu besar resolusinya"));
+    }
+
+    #[test]
+    fn small_image_with_exif_is_reencoded_without_metadata() {
+        let base = jpeg(&photo(40, 20), 90);
+        // Orientation 1 (upright) but an Exif block is present: it may carry GPS and must not
+        // reach the students' exam package.
+        let app1: [u8; 36] = [
+            0xFF, 0xE1, 0x00, 0x22, b'E', b'x', b'i', b'f', 0, 0, b'I', b'I', 0x2A, 0, 8, 0, 0, 0,
+            1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let mut input = base[..2].to_vec();
+        input.extend_from_slice(&app1);
+        input.extend_from_slice(&base[2..]);
+        let (out, mime) = prepare(&input).unwrap();
+        assert_eq!(mime, "image/jpeg");
+        assert!(!out.windows(4).any(|w| w == b"Exif"), "Exif kept");
+        assert_eq!(dims(&out), (40, 20));
     }
 }
