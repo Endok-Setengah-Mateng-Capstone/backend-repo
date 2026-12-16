@@ -43,7 +43,7 @@ Body `{"username":"guru2","name":"Pak Budi","password":"secret123"}`. Creates a 
 - 422 duplicate username or empty field, e.g. `{"error":"Username sudah dipakai"}`
 
 ### POST /api/guru/admin/accounts/{id}/reset-password
-Body `{"password":"baru123"}`.
+Body `{"password":"baru123"}`. Also deletes every open session of that account, so it must log in again with the new password.
 - 204 on success
 - 422 `{"error":"Password wajib diisi"}`
 - 404 `{"error":"Akun tidak ditemukan"}`

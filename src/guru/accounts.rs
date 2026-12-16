@@ -79,15 +79,23 @@ async fn reset_password(
     if b.password.trim().is_empty() {
         return Err(AppError::Unprocessable("Password wajib diisi".into()));
     }
+    let hash = hash_password(&b.password)?;
+    let mut tx = st.pool.begin().await?;
     let n = sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
         .bind(id)
-        .bind(hash_password(&b.password)?)
-        .execute(&st.pool)
+        .bind(hash)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
     if n == 0 {
         return Err(not_found());
     }
+    // A reset usually means the old password leaked: end every open session of that account.
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

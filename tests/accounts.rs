@@ -178,3 +178,30 @@ async fn guru_role_forbidden(pool: PgPool) {
         common::send_json(&app, Method::POST, &path, &guru, json!({"password":"x"})).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn reset_password_kills_sessions(pool: PgPool) {
+    let app = common::app(pool.clone()).await;
+    let admin = common::login_as(&app, &pool, "ADMIN").await;
+    let guru = common::login_as(&app, &pool, "GURU").await;
+    let (_, me) = common::get_json(&app, "/api/guru/me", &guru).await;
+    let path = format!("{ACCOUNTS}/{}/reset-password", me["id"].as_str().unwrap());
+    let (st, _) = common::send_json(
+        &app,
+        Method::POST,
+        &path,
+        &admin,
+        json!({"password":"baru123"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(
+        common::get_json(&app, "/api/guru/me", &guru).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    // the admin's own session is untouched
+    assert_eq!(
+        common::get_json(&app, "/api/guru/me", &admin).await.0,
+        StatusCode::OK
+    );
+}
