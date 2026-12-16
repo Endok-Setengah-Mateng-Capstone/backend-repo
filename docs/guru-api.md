@@ -146,9 +146,9 @@ Same body as POST. 200 `ExamDto`; 404; 422 as POST. Editing a PUBLISHED exam is 
 
 ### POST /api/guru/exams/{id}/questions
 multipart fields: `text`, `qtype` (`SINGLE`|`MULTI`), `option_text` (repeated, 2-6), `correct` (repeated, 0-based option index), `points` (optional decimal, default 1; `2.5` or `2,5`), `image` (optional file).
-Rules: text non-empty; SINGLE has exactly 1 correct, MULTI at least 1; image is JPEG or PNG by magic bytes and at most 300 KB (307200 bytes); `points` greater than 0 and at most 100 with at most 2 decimals.
+Rules: text non-empty; SINGLE has exactly 1 correct, MULTI at least 1; image is JPEG or PNG by magic bytes, at most 5 MB (5242880 bytes) uploaded and at most 8000 px per side; the server applies EXIF rotation and shrinks it to a longest side of 1280 px before storing (an upright image already ≤ 1280 px and ≤ 300 KB is stored unchanged). Request body cap on create/update is 6 MB; `points` greater than 0 and at most 100 with at most 2 decimals.
 - 201 `QuestionDto`
-- 422 `{"error":"..."}`, one of: `Data tidak valid` (malformed multipart or non-numeric `correct`), `Teks soal wajib diisi`, `Tipe soal harus SINGLE atau MULTI`, `Soal harus punya 2 sampai 6 opsi yang terisi`, `Kunci jawaban merujuk opsi yang tidak ada`, `Soal pilihan tunggal harus punya tepat satu kunci`, `Soal pilihan ganda harus punya minimal satu kunci`, `Bobot soal harus lebih dari 0 dan paling besar 100`, `Gambar harus JPEG atau PNG`, `Gambar maksimal 300 KB`
+- 422 `{"error":"..."}`, one of: `Data tidak valid` (malformed multipart or non-numeric `correct`), `Teks soal wajib diisi`, `Tipe soal harus SINGLE atau MULTI`, `Soal harus punya 2 sampai 6 opsi yang terisi`, `Kunci jawaban merujuk opsi yang tidak ada`, `Soal pilihan tunggal harus punya tepat satu kunci`, `Soal pilihan ganda harus punya minimal satu kunci`, `Bobot soal harus lebih dari 0 dan paling besar 100`, `Gambar harus JPEG atau PNG`, `Gambar maksimal 5 MB`, `Gambar rusak atau tidak bisa dibaca`, `Gambar terlalu besar resolusinya`
 - 404 `Ujian tidak ditemukan`. On a PUBLISHED exam, POST, PUT and DELETE apply the change and re-publish in the same transaction (`version` + 1, same token); if the result is unpublishable (e.g. deleting the last question) 422 `{"error":"Ujian belum punya soal"}` and nothing changes.
 
 ### PUT /api/guru/questions/{id}

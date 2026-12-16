@@ -21,9 +21,36 @@ async fn exam(app: &axum::Router, c: &str) -> String {
     v["id"].as_str().unwrap().to_owned()
 }
 
+fn encode_jpeg(img: &image::RgbImage, quality: u8) -> Vec<u8> {
+    let mut out = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+        .encode_image(img)
+        .unwrap();
+    out
+}
+
+/// Small real JPEG: the server decodes uploads, so magic bytes alone are not enough.
 fn jpeg() -> Vec<u8> {
-    let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0];
-    b.extend_from_slice(b"JFIFdata");
+    encode_jpeg(
+        &image::RgbImage::from_pixel(8, 8, image::Rgb([200, 30, 30])),
+        90,
+    )
+}
+
+/// Phone-photo-like JPEG over the default 2 MB body limit but under 5 MB.
+fn big_photo() -> Vec<u8> {
+    let mut seed = 11u32;
+    let img = image::RgbImage::from_fn(3000, 2400, |x, y| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let n = (seed >> 28) as u8;
+        image::Rgb([(x % 256) as u8 ^ n, (y % 256) as u8 ^ n, n.wrapping_mul(8)])
+    });
+    let b = encode_jpeg(&img, 85);
+    assert!(
+        b.len() > 2_500_000 && b.len() <= 5 * 1024 * 1024,
+        "fixture size {}",
+        b.len()
+    );
     b
 }
 
@@ -92,20 +119,75 @@ async fn renamedExeAsPngRejected(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn imageOver300KbRejected(pool: PgPool) {
+async fn imageOver5MbRejected(pool: PgPool) {
     let (app, c, e) = setup(&pool).await;
     let mut big = jpeg();
-    big.resize(307201, 0);
+    big.resize(5 * 1024 * 1024 + 1, 0);
     let mut p = SINGLE0.to_vec();
     p.push(("image", "a.jpg", &big));
     let (s, v) = post_q(&app, &c, &e, &p).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(v["error"], "Gambar maksimal 300 KB");
-    big.truncate(307200);
+    assert_eq!(v["error"], "Gambar maksimal 5 MB");
+    // trailing bytes after the JPEG end marker are ignored by the decoder
+    big.truncate(5 * 1024 * 1024);
     let mut p = SINGLE0.to_vec();
     p.push(("image", "a.jpg", &big));
     let (s, _) = post_q(&app, &c, &e, &p).await;
     assert_eq!(s, StatusCode::CREATED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn corruptImageRejected422(pool: PgPool) {
+    let (app, c, e) = setup(&pool).await;
+    let mut p = SINGLE0.to_vec();
+    p.push(("image", "a.jpg", b"\xFF\xD8\xFF\xE0 not a real jpeg"));
+    let (s, v) = post_q(&app, &c, &e, &p).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(v["error"], "Gambar rusak atau tidak bisa dibaca");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn five_mb_upload_accepted_on_create_and_update(pool: PgPool) {
+    let (app, c, e) = setup(&pool).await;
+    let photo = big_photo();
+    let mut p = SINGLE0.to_vec();
+    p.push(("image", "foto.jpg", &photo));
+    let (s, v) = post_q(&app, &c, &e, &p).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_owned();
+    let (s, v) = send_multipart_as(
+        &app,
+        Method::PUT,
+        &format!("/api/guru/questions/{id}"),
+        &c,
+        &[
+            ("text", "", b"Soal?"),
+            ("qtype", "", b"SINGLE"),
+            ("option_text", "", b"A"),
+            ("option_text", "", b"B"),
+            ("correct", "", b"0"),
+            ("image", "foto.jpg", &photo),
+        ],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/guru/questions/{id}/image"))
+                .header(header::COOKIE, &c)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "image/jpeg");
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let stored = image::load_from_memory(&body).unwrap();
+    assert_eq!((stored.width(), stored.height()), (1280, 1024));
+    assert!(body.len() < photo.len() / 4);
 }
 
 #[sqlx::test(migrations = "./migrations")]

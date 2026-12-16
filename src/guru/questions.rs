@@ -20,8 +20,6 @@ use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-const MAX_IMAGE: usize = 307_200;
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionDto {
@@ -53,6 +51,7 @@ struct QRow {
 }
 
 pub use crate::image_prep::sniff_image;
+use crate::image_prep::{prepare, MAX_UPLOAD};
 
 fn unprocessable<T>(m: &str) -> Result<T, AppError> {
     Err(AppError::Unprocessable(m.into()))
@@ -129,13 +128,14 @@ async fn parse_form(mut mp: Multipart) -> Result<Form, AppError> {
         if name == "image" {
             let b = f.bytes().await.map_err(|_| bad())?;
             if !b.is_empty() {
-                if b.len() > MAX_IMAGE {
-                    return unprocessable("Gambar maksimal 300 KB");
+                if b.len() > MAX_UPLOAD {
+                    return unprocessable("Gambar maksimal 5 MB");
                 }
-                let Some(mime) = sniff_image(&b) else {
-                    return unprocessable("Gambar harus JPEG atau PNG");
-                };
-                image = Some((b.to_vec(), mime));
+                // Decoding and resizing a phone photo is CPU-heavy: keep it off the async workers.
+                let prepared = tokio::task::spawn_blocking(move || prepare(&b))
+                    .await
+                    .map_err(|e| AppError::Internal(format!("image task: {e}")))?;
+                image = Some(prepared.map_err(|m| AppError::Unprocessable(m.into()))?);
             }
             continue;
         }
@@ -471,12 +471,23 @@ async fn image(
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/guru/exams/:id/questions", get(list).post(create))
+        // 1 MB headroom over MAX_UPLOAD so the handler answers 422 "Gambar maksimal 5 MB" itself
+        .route(
+            "/api/guru/exams/:id/questions",
+            get(list)
+                .post(create)
+                .layer(DefaultBodyLimit::max(MAX_UPLOAD + 1024 * 1024)),
+        )
         // body cap above 1 MB so the handler can answer 422 "Berkas terlalu besar" itself
         .route(
             "/api/guru/exams/:id/questions/import",
             post(import).layer(DefaultBodyLimit::max(MAX_CSV * 4)),
         )
-        .route("/api/guru/questions/:id", put(update).delete(delete))
+        .route(
+            "/api/guru/questions/:id",
+            put(update)
+                .delete(delete)
+                .layer(DefaultBodyLimit::max(MAX_UPLOAD + 1024 * 1024)),
+        )
         .route("/api/guru/questions/:id/image", get(image))
 }
