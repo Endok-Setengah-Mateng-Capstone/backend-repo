@@ -6,6 +6,7 @@ pub mod csv_import;
 pub mod error;
 pub mod extract;
 pub mod guru;
+pub mod image_prep;
 pub mod time;
 
 use axum::{routing::get, Router};

@@ -52,16 +52,7 @@ struct QRow {
     has_image: bool,
 }
 
-/// Returns the mime type when `b` starts with JPEG or PNG magic bytes.
-pub fn sniff_image(b: &[u8]) -> Option<&'static str> {
-    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if b.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
-        Some("image/png")
-    } else {
-        None
-    }
-}
+pub use crate::image_prep::sniff_image;
 
 fn unprocessable<T>(m: &str) -> Result<T, AppError> {
     Err(AppError::Unprocessable(m.into()))

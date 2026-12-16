@@ -19,6 +19,7 @@ base64 = "0.23.1"
 chrono = "0.4.45"
 chrono-tz = "0.10.4"
 csv = "1.4.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 pbkdf2 = "0.13.0"
 rand = "0.10.4"
 serde = { version = "1.0.229", features = ["derive"] }
