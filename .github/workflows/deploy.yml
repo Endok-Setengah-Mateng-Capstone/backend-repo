@@ -1,0 +1,65 @@
+name: test-and-deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ujian
+          POSTGRES_PASSWORD: ujian
+          POSTGRES_DB: ujian
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ujian -d ujian"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://ujian:ujian@localhost:5432/ujian
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy over SSH
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          # Pinned host key: no trust-on-first-use from a fresh runner.
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh "$TARGET" "DEPLOY_PATH='$DEPLOY_PATH' bash -s" <<'REMOTE'
+            set -euo pipefail
+            cd "$DEPLOY_PATH/backend"
+            mkdir -p ~/backups
+            # Migrations run when the app starts, so back up first.
+            docker compose --env-file .env.production exec -T db \
+              sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+              > ~/backups/ujian-$(date +%F-%H%M%S).sql
+            git pull --ff-only
+            docker compose --env-file .env.production up -d --build
+            sleep 5
+            docker compose --env-file .env.production ps
+          REMOTE
