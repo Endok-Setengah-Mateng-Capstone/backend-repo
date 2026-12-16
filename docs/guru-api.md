@@ -34,13 +34,25 @@ Any role. 200 `{"id":"...","name":"Bu Siti","role":"GURU"}` (`role` is `"ADMIN"`
 ### GET /api/guru/admin/accounts
 200
 ```json
-[{"id":"6f1c2d3e-0000-4000-8000-000000000001","username":"guru1","name":"Bu Siti","role":"GURU"}]
+[{"id":"6f1c2d3e-0000-4000-8000-000000000001","username":"guru1","name":"Bu Siti","role":"GURU","active":true}]
 ```
 
 ### POST /api/guru/admin/accounts
 Body `{"username":"guru2","name":"Pak Budi","password":"secret123"}`. Creates a `GURU`.
-- 201 `{"id":"...","username":"guru2","name":"Pak Budi","role":"GURU"}`
+- 201 `{"id":"...","username":"guru2","name":"Pak Budi","role":"GURU","active":true}`
 - 422 duplicate username or empty field, e.g. `{"error":"Username sudah dipakai"}`
+
+### POST /api/guru/admin/accounts/{id}/reset-password
+Body `{"password":"baru123"}`.
+- 204 on success
+- 422 `{"error":"Password wajib diisi"}`
+- 404 `{"error":"Akun tidak ditemukan"}`
+
+### POST /api/guru/admin/accounts/{id}/toggle
+Flips `active`. Deactivating deletes every open session of that account, so its next request gets 401. An inactive account trying to log in with the correct password gets 422 `{"error":"Akun dinonaktifkan, hubungi admin"}` (a wrong password still gets the generic message).
+- 200 `{"active":false}`
+- 422 `{"error":"Tidak bisa menonaktifkan akun sendiri"}` when `id` is the caller
+- 404 `{"error":"Akun tidak ditemukan"}`
 
 ### GET /api/guru/admin/students
 200

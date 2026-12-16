@@ -90,7 +90,7 @@ impl FromRequestParts<AppState> for CurrentUser {
         let sid = cookie_value(p).ok_or_else(unauth)?;
         let row: Option<(Uuid, String, String)> = sqlx::query_as(
             "SELECT u.id, u.name, u.role FROM sessions s JOIN users u ON u.id = s.user_id \
-             WHERE s.id = $1 AND s.expires_at > now()",
+             WHERE s.id = $1 AND s.expires_at > now() AND u.active",
         )
         .bind(session_key(&sid))
         .fetch_optional(&st.pool)
@@ -158,18 +158,19 @@ async fn login(
     State(st): State<AppState>,
     JsonBody(req): JsonBody<LoginReq>,
 ) -> Result<Response, AppError> {
-    let row: Option<(Uuid, String, String, String)> =
-        sqlx::query_as("SELECT id, name, role, password_hash FROM users WHERE username = $1")
-            .bind(&req.username)
-            .fetch_optional(&st.pool)
-            .await?;
+    let row: Option<(Uuid, String, String, String, bool)> = sqlx::query_as(
+        "SELECT id, name, role, password_hash, active FROM users WHERE username = $1",
+    )
+    .bind(&req.username)
+    .fetch_optional(&st.pool)
+    .await?;
     // Unknown user verifies against a dummy hash so timing does not reveal valid usernames.
     let hash = row
         .as_ref()
         .map(|r| r.3.as_str())
         .unwrap_or_else(|| dummy_hash());
     let ok = verify_password(&req.password, hash);
-    let (id, name, role, _) = match row {
+    let (id, name, role, _, active) = match row {
         Some(r) if ok => r,
         _ => {
             return Err(AppError::Unprocessable(
@@ -177,6 +178,12 @@ async fn login(
             ))
         }
     };
+    // Only revealed after a correct password, so it does not help guess usernames.
+    if !active {
+        return Err(AppError::Unprocessable(
+            "Akun dinonaktifkan, hubungi admin".into(),
+        ));
+    }
     let mut raw = [0u8; 32];
     rand::rng().fill(&mut raw[..]);
     let sid = URL_SAFE_NO_PAD.encode(raw);
