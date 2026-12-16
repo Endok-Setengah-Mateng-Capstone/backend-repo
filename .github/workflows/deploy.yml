@@ -52,14 +52,14 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           ssh "$TARGET" "DEPLOY_PATH='$DEPLOY_PATH' bash -s" <<'REMOTE'
             set -euo pipefail
-            cd "$DEPLOY_PATH/backend"
+            cd "$DEPLOY_PATH"
             mkdir -p ~/backups
             # Migrations run when the app starts, so back up first.
-            docker compose --env-file .env.production exec -T db \
+            docker compose exec -T db \
               sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' \
               > ~/backups/ujian-$(date +%F-%H%M%S).sql
             git pull --ff-only
-            docker compose --env-file .env.production up -d --build
+            docker compose up -d --build
             sleep 5
-            docker compose --env-file .env.production ps
+            docker compose ps
           REMOTE
